@@ -1,0 +1,24 @@
+[project]
+name = "lblms-backend"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "argon2-cffi>=23,<27",
+    "cryptography>=43,<48",
+    "fastapi>=0.115,<1",
+    "pydantic-settings>=2,<3",
+    "psycopg[binary]>=3.2,<4",
+    "PyJWT>=2.8,<3",
+    "pyotp>=2.9,<3",
+    "sqlalchemy>=2,<3",
+    "uvicorn>=0.30,<1",
+]
+
+[project.optional-dependencies]
+test = [
+    "httpx>=0.27,<1",
+    "pytest>=8,<10",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["app/tests"]
