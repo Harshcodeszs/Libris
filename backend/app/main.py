@@ -1,10 +1,12 @@
 from fastapi import FastAPI
 from app.api.routes.auth import router as auth_router
 from app.api.routes.books import router as books_router
+from app.api.routes.students import router as students_router
 
 app = FastAPI(title="LBLMS API")
 app.include_router(auth_router)
 app.include_router(books_router)
+app.include_router(students_router)
 
 
 @app.get("/health")

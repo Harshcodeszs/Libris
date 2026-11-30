@@ -1,0 +1,5 @@
+$kind: http-request
+name: GET /students/{student_id}
+url: "{{baseUrl}}/students/{{student_id}}"
+method: GET
+order: 3000

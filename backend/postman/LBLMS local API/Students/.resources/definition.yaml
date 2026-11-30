@@ -1,0 +1,3 @@
+$kind: collection
+description: Authenticated Student profile and staff-directory reads.
+order: 4500
