@@ -7,19 +7,21 @@ import pyotp
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from app.api import deps
 from app.api.routes import auth
 from app.core.config import AuthSettings, get_auth_settings
-from app.core.security import encrypt_mfa, hash_password, verify_password
+from app.core.security import encrypt_mfa, hash_password, token_digest, verify_password
 from app.db.session import get_db
 from app.main import app
 from app.models.account import Account
 from app.models.auth_session import AuthSession
+from app.models.auth_token import AuthToken
 from app.models.librarian import Librarian
 from app.services.accounts import AuthThrottle
+from app.services.email import LocalEmailSender, get_email_sender
 from app.tests.db_guard import validate_test_database_url, verify_test_database
 
 
@@ -111,6 +113,7 @@ def staff_case(test_engine, monkeypatch):
         app.dependency_overrides.update(previous)
         with test_engine.begin() as connection:
             connection.execute(delete(AuthSession).where(AuthSession.account_id == account_id))
+            connection.execute(delete(AuthToken).where(AuthToken.account_id == account_id))
             connection.execute(delete(Librarian).where(Librarian.account_id == account_id))
             connection.execute(delete(Account).where(Account.account_id == account_id))
 
@@ -338,3 +341,35 @@ def test_password_change_revokes_all_prior_sessions(staff_case):
         assert first.get("/auth/me").status_code == 200
         with Session(engine) as db:
             assert db.get(AuthSession, session_id(pending, settings)).revoked_at is not None
+
+
+@pytest.mark.db_integration
+def test_staff_reset_requires_password_change_and_revokes_full_session(staff_case):
+    engine, account_id, email, password, secret, settings = staff_case
+    sender = LocalEmailSender()
+    app.dependency_overrides[get_email_sender] = lambda: sender
+    origin = {"Origin": "http://localhost:5173"}
+    with TestClient(app) as client:
+        _, old_session = full_login(client, email, password, secret)
+        requested = client.post("/auth/forgot-password", json={"email": email}, headers=origin)
+        assert requested.status_code == 202
+        assert len(sender.messages) == 1
+        assert sender.messages[0][:2] == (email, "password_reset")
+        raw = sender.messages[0][2]
+        assert raw not in requested.text
+        changed = client.post(
+            "/auth/reset-password", json={"token": raw, "new_password": "NewStaffPass123"},
+            headers=origin,
+        )
+        assert changed.status_code == 200
+        assert client.get("/auth/me").status_code == 401
+        with Session(engine) as db:
+            account = db.get(Account, account_id)
+            assert account.must_change_password and account.mfa_enabled
+            assert verify_password("NewStaffPass123", account.password_hash)
+            assert not verify_password(password, account.password_hash)
+            assert db.get(AuthSession, session_id(old_session, settings)).revoked_at is not None
+            assert db.scalar(select(AuthToken).where(AuthToken.token_hash == token_digest(raw))).used_at is not None
+        login = client.post("/auth/login", json={"email": email, "password": "NewStaffPass123"}, headers=origin)
+        assert login.status_code == 200
+        assert login.json()["next_step"] == "password_change"

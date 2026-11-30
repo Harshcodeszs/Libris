@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.api import deps
 from app.api.routes import auth
 from app.core.config import AuthSettings, get_auth_settings
-from app.core.security import token_digest, verify_password
+from app.core.security import hash_password, token_digest, verify_password
 from app.db.session import get_db
 from app.main import app
 from app.models.account import Account
@@ -91,6 +91,51 @@ def register(client, default_email, **overrides):
     }
     data.update(overrides)
     return client.post("/auth/register", json=data, headers=ORIGIN)
+
+
+@pytest.fixture
+def verified_student(student_case):
+    engine, client, email, sender = student_case
+    assert register(client, email).status_code == 202
+    raw = sender.messages[-1][2]
+    assert client.post("/auth/verify-email", json={"token": raw}, headers=ORIGIN).status_code == 200
+    return engine, client, email, sender
+
+
+def reset_tokens(sender):
+    return [raw for _, purpose, raw in sender.messages if purpose == "password_reset"]
+
+
+@pytest.fixture
+def other_student_account(test_engine):
+    """A distinct synthetic account to prove reset never touches a peer."""
+    now = datetime.now(timezone.utc)
+    with Session(test_engine) as db:
+        account = Account(
+            email=f"reset-peer-{uuid4().hex}@gmail.com",
+            password_hash=hash_password("PeerStudentPass123"),
+            account_type="Student", is_active=True, email_verified_at=now,
+            must_change_password=False, mfa_enabled=False,
+        )
+        db.add(account)
+        db.flush()
+        account_id = account.account_id
+        db.add(Student(
+            account_id=account_id, first_name="Peer", last_name="Student",
+            contact_number="09171234568",
+        ))
+        db.add(AuthSession(
+            session_id=uuid4(), account_id=account_id, created_at=now,
+            last_activity_at=now, expires_at=now + timedelta(hours=1),
+        ))
+        db.commit()
+    try:
+        yield account_id
+    finally:
+        with test_engine.begin() as connection:
+            connection.execute(delete(AuthSession).where(AuthSession.account_id == account_id))
+            connection.execute(delete(Student).where(Student.account_id == account_id))
+            connection.execute(delete(Account).where(Account.account_id == account_id))
 
 
 @pytest.mark.db_integration
@@ -218,3 +263,132 @@ def test_duplicate_registration_does_not_create_another_profile_or_token(student
         account = db.scalar(select(Account).where(Account.email == email))
         assert len(db.scalars(select(Student).where(Student.account_id == account.account_id)).all()) == 1
     assert len(sender.messages) == 1
+
+
+@pytest.mark.db_integration
+def test_reset_replaces_password_and_revokes_two_student_sessions(verified_student):
+    engine, first, email, sender = verified_student
+    with TestClient(app) as second:
+        assert first.post("/auth/login", json={"email": email, "password": PASSWORD}, headers=ORIGIN).status_code == 200
+        assert second.post("/auth/login", json={"email": email, "password": PASSWORD}, headers=ORIGIN).status_code == 200
+        with Session(engine) as db:
+            account = db.scalar(select(Account).where(Account.email == email))
+            account_id = account.account_id
+            profile_id = db.scalar(select(Student.student_id).where(Student.account_id == account_id))
+
+        requested = first.post("/auth/forgot-password", json={"email": email}, headers=ORIGIN)
+        assert requested.status_code == 202
+        raw, = reset_tokens(sender)
+        assert raw not in requested.text
+        with Session(engine) as db:
+            token = db.scalar(select(AuthToken).where(
+                AuthToken.account_id == account_id, AuthToken.token_type == "password_reset"
+            ))
+            assert token.token_hash == token_digest(raw) and token.token_hash != raw
+            assert timedelta(minutes=14, seconds=55) <= token.expires_at - token.created_at <= timedelta(minutes=15, seconds=5)
+
+        changed = first.post(
+            "/auth/reset-password", json={"token": raw, "new_password": "NewStudentPass123"}, headers=ORIGIN
+        )
+        assert changed.status_code == 200 and raw not in changed.text
+        assert first.get("/auth/me").status_code == 401
+        assert second.get("/auth/me").status_code == 401
+        with Session(engine) as db:
+            account = db.get(Account, account_id)
+            assert account.is_active and account.email_verified_at is not None
+            assert not verify_password(PASSWORD, account.password_hash)
+            assert verify_password("NewStudentPass123", account.password_hash)
+            assert db.scalar(select(Student.student_id).where(Student.account_id == account_id)) == profile_id
+            assert db.scalar(select(AuthToken).where(AuthToken.token_hash == token_digest(raw))).used_at is not None
+            sessions = db.scalars(select(AuthSession).where(AuthSession.account_id == account_id)).all()
+            assert len(sessions) == 2 and all(session.revoked_at is not None for session in sessions)
+
+        assert first.post("/auth/reset-password", json={"token": raw, "new_password": "AnotherPass123"}, headers=ORIGIN).status_code == 400
+        assert first.post("/auth/login", json={"email": email, "password": PASSWORD}, headers=ORIGIN).status_code == 401
+        assert first.post("/auth/login", json={"email": email, "password": "NewStudentPass123"}, headers=ORIGIN).status_code == 200
+        assert first.get("/auth/me").json()["profile_id"] == profile_id
+
+
+@pytest.mark.db_integration
+def test_reset_request_is_generic_for_unknown_and_inactive_student(student_case):
+    engine, client, email, sender = student_case
+    assert register(client, email).status_code == 202
+    unknown = client.post(
+        "/auth/forgot-password", json={"email": f"missing-{uuid4().hex}@gmail.com"}, headers=ORIGIN
+    )
+    inactive = client.post("/auth/forgot-password", json={"email": email}, headers=ORIGIN)
+    assert unknown.status_code == inactive.status_code == 202
+    assert unknown.json() == inactive.json()
+    assert reset_tokens(sender) == []
+    with Session(engine) as db:
+        account = db.scalar(select(Account).where(Account.email == email))
+        assert account.is_active is False
+        assert db.scalar(select(AuthToken).where(
+            AuthToken.account_id == account.account_id, AuthToken.token_type == "password_reset"
+        )) is None
+
+
+@pytest.mark.db_integration
+def test_reset_reissue_invalidates_old_token_and_wrong_purpose(verified_student):
+    engine, client, email, sender = verified_student
+    verification_token = sender.messages[0][2]
+    wrong_purpose = client.post(
+        "/auth/reset-password", json={"token": verification_token, "new_password": "NewStudentPass123"}, headers=ORIGIN
+    )
+    assert wrong_purpose.status_code == 400
+    for _ in range(2):
+        assert client.post("/auth/forgot-password", json={"email": email}, headers=ORIGIN).status_code == 202
+    first, second = reset_tokens(sender)
+    assert first != second
+    assert client.post("/auth/reset-password", json={"token": first, "new_password": "NewStudentPass123"}, headers=ORIGIN).status_code == 400
+    with Session(engine) as db:
+        account = db.scalar(select(Account).where(Account.email == email))
+        assert verify_password(PASSWORD, account.password_hash)
+        assert db.scalar(select(AuthToken).where(AuthToken.token_hash == token_digest(first))) is None
+    assert client.post("/auth/reset-password", json={"token": second, "new_password": "NewStudentPass123"}, headers=ORIGIN).status_code == 200
+
+
+@pytest.mark.db_integration
+def test_expired_and_invalid_reset_requests_leave_student_unchanged(verified_student):
+    engine, client, email, sender = verified_student
+    assert client.post("/auth/forgot-password", json={"email": email}, headers=ORIGIN).status_code == 202
+    raw, = reset_tokens(sender)
+    assert client.post("/auth/reset-password", json={"token": raw, "new_password": "short"}, headers=ORIGIN).status_code == 422
+    with Session(engine) as db:
+        account = db.scalar(select(Account).where(Account.email == email))
+        assert verify_password(PASSWORD, account.password_hash)
+        assert db.scalar(select(AuthToken).where(AuthToken.token_hash == token_digest(raw))).used_at is None
+    with engine.begin() as connection:
+        connection.execute(
+            update(AuthToken).where(AuthToken.token_hash == token_digest(raw)).values(
+                created_at=datetime.now(timezone.utc) - timedelta(hours=1),
+                expires_at=datetime.now(timezone.utc) - timedelta(minutes=1),
+            )
+        )
+    assert client.post("/auth/reset-password", json={"token": raw, "new_password": "NewStudentPass123"}, headers=ORIGIN).status_code == 400
+    with Session(engine) as db:
+        account = db.scalar(select(Account).where(Account.email == email))
+        assert verify_password(PASSWORD, account.password_hash)
+        assert db.scalar(select(AuthToken).where(AuthToken.token_hash == token_digest(raw))).used_at is None
+
+
+@pytest.mark.db_integration
+def test_student_reset_does_not_change_another_account_or_its_session(
+    verified_student, other_student_account
+):
+    engine, client, email, sender = verified_student
+    with Session(engine) as db:
+        peer = db.get(Account, other_student_account)
+        previous_hash = peer.password_hash
+        peer_session = db.scalar(select(AuthSession).where(AuthSession.account_id == other_student_account))
+        peer_session_id = peer_session.session_id
+    assert client.post("/auth/forgot-password", json={"email": email}, headers=ORIGIN).status_code == 202
+    raw, = reset_tokens(sender)
+    assert client.post(
+        "/auth/reset-password", json={"token": raw, "new_password": "NewStudentPass123"}, headers=ORIGIN
+    ).status_code == 200
+    with Session(engine) as db:
+        peer = db.get(Account, other_student_account)
+        assert peer.password_hash == previous_hash
+        assert peer.is_active and peer.email_verified_at is not None
+        assert db.get(AuthSession, peer_session_id).revoked_at is None
