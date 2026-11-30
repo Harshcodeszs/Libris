@@ -18,7 +18,7 @@ from app.services.accounts import (
     auth_throttle, login_credentials, register_student, request_password_reset, resend_verification,
     reset_password, verify_email,
 )
-from app.services.email import LocalEmailSender, get_email_sender
+from app.services.email import EmailDeliveryError, EmailSender, get_email_sender
 from app.services.sessions import (
     clear_session_cookies, issue_session, require_csrf, revoke_sessions, set_session_cookies,
 )
@@ -33,20 +33,26 @@ def throttle(request: Request, action: str) -> None:
 @router.post("/register", status_code=202)
 def register(
     data: RegisterIn, request: Request, db: Session = Depends(get_db),
-    sender: LocalEmailSender = Depends(get_email_sender),
+    sender: EmailSender = Depends(get_email_sender),
 ):
     throttle(request, "register")
-    register_student(db, data, sender)
+    try:
+        register_student(db, data, sender)
+    except EmailDeliveryError:
+        raise HTTPException(503, "Email delivery unavailable; retry using resend verification") from None
     return {"message": "Check your email to verify your account"}
 
 
 @router.post("/resend-verification", status_code=202)
 def resend(
     data: EmailIn, request: Request, db: Session = Depends(get_db),
-    sender: LocalEmailSender = Depends(get_email_sender),
+    sender: EmailSender = Depends(get_email_sender),
 ):
     throttle(request, "resend")
-    resend_verification(db, data.email, sender)
+    try:
+        resend_verification(db, data.email, sender)
+    except EmailDeliveryError:
+        pass
     return {"message": "If eligible, a verification link has been sent"}
 
 
@@ -60,10 +66,13 @@ def verify(data: TokenIn, request: Request, db: Session = Depends(get_db)):
 @router.post("/forgot-password", status_code=202)
 def forgot(
     data: EmailIn, request: Request, db: Session = Depends(get_db),
-    sender: LocalEmailSender = Depends(get_email_sender),
+    sender: EmailSender = Depends(get_email_sender),
 ):
     throttle(request, "forgot")
-    request_password_reset(db, data.email, sender)
+    try:
+        request_password_reset(db, data.email, sender)
+    except EmailDeliveryError:
+        pass
     return {"message": "If eligible, a reset link has been sent"}
 
 

@@ -76,7 +76,11 @@ Disable automatic redirects: See the original API response.
 Postman: Manually test whether your backend works correctly.
 
 
+Build your FastAPI routes and do quick sanity checks in /docs (Swagger) while coding.
+
+Import /openapi.json into Postman once your core routes exist, save your auth flow, and keep that collection as your permanent regression test suite.
 
 # Notes
 
-- concurrent session management - Implement mechanisms to handle multiple active sessions for the same user, ensuring security and preventing conflicts.
+- Concurrent session management - Implement mechanisms to handle multiple active sessions for the same user, ensuring security and preventing conflicts.
+- Guard clause — a programming technique that rejects invalid conditions early.

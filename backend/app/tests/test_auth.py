@@ -230,6 +230,259 @@ def test_local_email_sender_never_returns_raw_token_to_client():
     assert sender.messages == [("person@gmail.com", "email_verification", "raw-test-token")]
 
 
+def test_local_email_is_the_default_without_resend_configuration(monkeypatch):
+    from app.core.config import EmailSettings
+    from app.services.email import LocalEmailSender, get_email_sender
+
+    monkeypatch.delenv("EMAIL_PROVIDER", raising=False)
+    settings = EmailSettings(_env_file=None)
+    assert isinstance(get_email_sender(settings), LocalEmailSender)
+
+
+@pytest.mark.parametrize("values", [
+    {"email_provider": "resend"},
+    {"email_provider": "resend", "resend_api_key": "re_test"},
+    {"email_provider": "resend", "resend_api_key": "re_test", "email_from": "Library <noreply@example.com>"},
+    {
+        "email_provider": "resend", "resend_api_key": "re_test",
+        "email_from": "noreply@example.com", "email_link_base_url": "http://example.com",
+    },
+    {
+        "email_provider": "resend", "resend_api_key": "re_test",
+        "email_from": "noreply@example.com", "email_link_base_url": "https://example.com/?next=evil",
+    },
+    {
+        "email_provider": "resend", "resend_api_key": "re_test",
+        "email_from": "not-an-address", "email_link_base_url": "https://example.com",
+    },
+    {
+        "email_provider": "resend", "resend_api_key": "re_test",
+        "email_from": "noreply@example.com", "email_link_base_url": "https://user@example.com",
+    },
+    {
+        "email_provider": "resend", "resend_api_key": "re_test",
+        "email_from": "noreply@example.com", "email_link_base_url": "https://example.com/path",
+    },
+    {"email_provider": "unknown"},
+])
+def test_resend_configuration_rejects_incomplete_or_unsafe_values(values):
+    from app.core.config import EmailSettings
+
+    with pytest.raises(ValueError) as error:
+        EmailSettings(_env_file=None, **values)
+    assert "re_test" not in str(error.value)
+
+
+@pytest.mark.parametrize("purpose,expected_subject,expected_url", [
+    ("email_verification", "Verify your email", "https://library.example/verify-email?token=raw%2Btoken%2F%3F"),
+    ("password_reset", "Reset your password", "https://library.example/reset-password?token=raw%2Btoken%2F%3F"),
+])
+def test_resend_sends_private_token_only_in_expected_https_link(
+    monkeypatch, purpose, expected_subject, expected_url
+):
+    import json
+    from app.core.config import EmailSettings
+    from app.services import email as delivery
+
+    requests = []
+
+    def fake_open(request, timeout):
+        requests.append((request, timeout))
+        return nullcontext(SimpleNamespace(status=200))
+
+    monkeypatch.setattr(delivery, "build_opener", lambda *args: SimpleNamespace(open=fake_open))
+    settings = EmailSettings(
+        email_provider="resend", resend_api_key="re_private_test",
+        email_from="Library <noreply@example.com>",
+        email_link_base_url="https://library.example", _env_file=None,
+    )
+    sender = delivery.get_email_sender(settings)
+    sender.send_link("person@gmail.com", purpose, "raw+token/?")
+    request, timeout = requests[0]
+    payload = json.loads(request.data)
+    assert request.full_url == "https://api.resend.com/emails"
+    assert request.get_header("Authorization") == "Bearer re_private_test"
+    assert payload["from"] == "Library <noreply@example.com>"
+    assert payload["to"] == ["person@gmail.com"]
+    assert payload["subject"] == expected_subject
+    assert expected_url in payload["text"]
+    assert timeout <= 10
+    assert len(requests) == 1
+    assert "re_private_test" not in repr(sender)
+
+
+@pytest.mark.parametrize("failure", ["quota", "network"])
+def test_resend_failure_is_sanitized_and_does_not_fall_back_to_local(monkeypatch, failure):
+    from urllib.error import HTTPError, URLError
+    from app.core.config import EmailSettings
+    from app.services import email as delivery
+
+    def failed_open(request, timeout):
+        if failure == "quota":
+            raise HTTPError(request.full_url, 429, "raw-token secret", {}, None)
+        raise URLError("raw-token secret")
+
+    monkeypatch.setattr(delivery, "build_opener", lambda *args: SimpleNamespace(open=failed_open))
+    sender = delivery.get_email_sender(EmailSettings(
+        email_provider="resend", resend_api_key="re_private_test",
+        email_from="noreply@example.com", email_link_base_url="https://library.example",
+        _env_file=None,
+    ))
+    with pytest.raises(delivery.EmailDeliveryError) as error:
+        sender.send_link("person@gmail.com", "password_reset", "raw-token")
+    assert "raw-token" not in str(error.value)
+    assert "re_private_test" not in str(error.value)
+    assert error.value.__cause__ is None
+    assert not isinstance(sender, delivery.LocalEmailSender)
+
+
+def test_resend_rejects_unexpected_non_success_response(monkeypatch):
+    from app.core.config import EmailSettings
+    from app.services import email as delivery
+
+    monkeypatch.setattr(delivery, "build_opener", lambda *args: SimpleNamespace(
+        open=lambda request, timeout: nullcontext(SimpleNamespace(status=302))
+    ))
+    sender = delivery.get_email_sender(EmailSettings(
+        email_provider="resend", resend_api_key="re_private_test",
+        email_from="noreply@example.com", email_link_base_url="https://library.example",
+        _env_file=None,
+    ))
+    with pytest.raises(delivery.EmailDeliveryError):
+        sender.send_link("student@gmail.com", "email_verification", "raw-token")
+
+
+def test_resend_does_not_forward_authorization_on_redirect(monkeypatch):
+    from app.core.config import EmailSettings
+    from app.services import email as delivery
+
+    handlers = []
+
+    def fake_opener(*args):
+        handlers.extend(args)
+        return SimpleNamespace(open=lambda request, timeout: nullcontext(SimpleNamespace(status=302)))
+
+    monkeypatch.setattr(delivery, "build_opener", fake_opener, raising=False)
+    sender = delivery.get_email_sender(EmailSettings(
+        email_provider="resend", resend_api_key="re_private_test",
+        email_from="noreply@example.com", email_link_base_url="https://library.example",
+        _env_file=None,
+    ))
+    with pytest.raises(delivery.EmailDeliveryError):
+        sender.send_link("student@gmail.com", "email_verification", "raw-token")
+    assert len(handlers) == 1
+    assert handlers[0].redirect_request(None, None, 302, "Found", {}, "https://elsewhere.example") is None
+
+
+@pytest.fixture
+def delivery_client(monkeypatch):
+    from app.api.routes import auth
+    from app.core.config import AuthSettings, get_auth_settings
+    from app.db.session import get_db
+    from app.services.accounts import AuthThrottle
+    from app.services.email import EmailDeliveryError, get_email_sender
+
+    class Database:
+        def __init__(self):
+            self.account = None
+            self.tokens = []
+            self.deliver = False
+
+        def begin(self):
+            return nullcontext()
+
+        def scalar(self, statement):
+            return self.account if self.deliver else None
+
+        def add(self, item):
+            if hasattr(item, "email"):
+                self.account = item
+            else:
+                self.tokens.append(item)
+
+        def flush(self):
+            self.account.account_id = 17
+
+        def execute(self, statement, values=None):
+            return SimpleNamespace(scalar_one=lambda: 99)
+
+    class Sender:
+        def __init__(self):
+            self.fail = True
+            self.sent = []
+
+        def send_link(self, email, purpose, raw_token):
+            if self.fail:
+                raise EmailDeliveryError("Email delivery unavailable")
+            self.sent.append((email, purpose, raw_token))
+
+    db, sender = Database(), Sender()
+    previous = app.dependency_overrides.copy()
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_email_sender] = lambda: sender
+    app.dependency_overrides[get_auth_settings] = lambda: AuthSettings(
+        jwt_secret="a" * 48, mfa_encryption_key=Fernet.generate_key().decode(),
+        allowed_origin="http://localhost:5173", _env_file=None,
+    )
+    monkeypatch.setattr(auth, "auth_throttle", AuthThrottle())
+    try:
+        with TestClient(app) as client:
+            yield db, sender, client
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(previous)
+
+
+def test_failed_registration_delivery_can_recover_with_resend(delivery_client):
+    db, sender, client = delivery_client
+    origin = {"Origin": "http://localhost:5173"}
+    response = client.post("/auth/register", headers=origin, json={
+        "email": "student@gmail.com", "first_name": "Ana", "last_name": "Cruz",
+        "contact_number": "09171234567", "password": "Library123",
+    })
+    assert response.status_code == 503
+    assert "retry" in response.text.lower()
+    assert db.account is not None and db.account.is_active is False
+    assert len(db.tokens) == 1
+    assert db.tokens[0].token_hash not in response.text
+    sender.fail = False
+    db.deliver = True
+    resend = client.post(
+        "/auth/resend-verification", headers=origin, json={"email": "student@gmail.com"},
+    )
+    assert resend.status_code == 202
+    assert len(sender.sent) == 1
+    assert sender.sent[0][:2] == ("student@gmail.com", "email_verification")
+    assert sender.sent[0][2] not in resend.text
+
+
+@pytest.mark.parametrize("path,eligible", [
+    ("/auth/resend-verification", True),
+    ("/auth/forgot-password", True),
+    ("/auth/resend-verification", False),
+    ("/auth/forgot-password", False),
+])
+def test_delivery_failures_and_missing_accounts_return_same_generic_response(
+    delivery_client, path, eligible
+):
+    db, sender, client = delivery_client
+    db.account = SimpleNamespace(
+        account_id=17, email="student@gmail.com", account_type="Student",
+        email_verified_at=None, is_active=True,
+    )
+    db.deliver = eligible
+    origin = {"Origin": "http://localhost:5173"}
+    response = client.post(path, json={"email": "student@gmail.com"}, headers=origin)
+    assert response.status_code == 202
+    assert response.json() == {
+        "message": (
+            "If eligible, a verification link has been sent" if path.endswith("resend-verification")
+            else "If eligible, a reset link has been sent"
+        )
+    }
+    assert sender.sent == []
+
+
 def test_registration_creates_inactive_account_and_student_before_email():
     from app.schemas.auth import RegisterIn
     from app.services.accounts import register_student

@@ -15,7 +15,7 @@ from app.models.auth_token import AuthToken
 from app.models.librarian import Librarian
 from app.models.student import Student
 from app.schemas.auth import RegisterIn
-from app.services.email import LocalEmailSender
+from app.services.email import EmailSender
 from app.services.sessions import revoke_sessions
 
 
@@ -64,7 +64,7 @@ def _token(db: Session, account_id: int, purpose: str, minutes: int) -> str:
     return raw
 
 
-def register_student(db: Session, data: RegisterIn, sender: LocalEmailSender) -> None:
+def register_student(db: Session, data: RegisterIn, sender: EmailSender) -> None:
     email = normalize_email(data.email)
     phone = re.sub(r"\D", "", data.contact_number)
     if not email.endswith("@gmail.com") or not re.fullmatch(r"[^@\s]+@gmail\.com", email):
@@ -97,7 +97,7 @@ def register_student(db: Session, data: RegisterIn, sender: LocalEmailSender) ->
     sender.send_link(email, "email_verification", raw)
 
 
-def resend_verification(db: Session, email: str, sender: LocalEmailSender) -> None:
+def resend_verification(db: Session, email: str, sender: EmailSender) -> None:
     normalized = normalize_email(email)
     raw = None
     with db.begin():
@@ -143,7 +143,7 @@ def verify_email(db: Session, raw: str) -> None:
         account.is_active = True
 
 
-def request_password_reset(db: Session, email: str, sender: LocalEmailSender) -> None:
+def request_password_reset(db: Session, email: str, sender: EmailSender) -> None:
     normalized = normalize_email(email)
     raw = None
     with db.begin():
