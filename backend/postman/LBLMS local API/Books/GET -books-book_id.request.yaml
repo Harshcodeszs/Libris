@@ -1,0 +1,5 @@
+$kind: http-request
+name: GET /books/{book_id}
+url: "{{baseUrl}}/books/{{book_id}}"
+method: GET
+order: 2000
