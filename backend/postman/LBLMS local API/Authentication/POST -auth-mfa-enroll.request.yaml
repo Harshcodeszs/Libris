@@ -1,0 +1,6 @@
+$kind: http-request
+name: POST /auth/mfa/enroll
+description: The response contains a private otpauth URI. Do not save it as an example or share it.
+url: "{{baseUrl}}/auth/mfa/enroll"
+method: POST
+order: 5000

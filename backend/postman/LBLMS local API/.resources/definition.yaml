@@ -1,0 +1,83 @@
+$kind: collection
+description: "Local-only manual testing. Select a private Postman environment with activeSlot=A or B. Session cookies are captured into that environment, never into the collection or Postman's shared cookie jar. Do not share or export an environment containing credentials, codes, or sessions. Do not run the Student requests until approved. The MFA enrollment response contains a secret setup URI: keep it private."
+variables:
+  baseUrl: http://127.0.0.1:8000
+  origin: http://127.0.0.1:8000
+scripts:
+  - type: http:beforeRequest
+    code: |-
+      (() => {
+        const base = pm.variables.get('baseUrl');
+        const origin = pm.variables.get('origin');
+        const localUrl = /^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]+$/;
+        if (!localUrl.test(base) || !localUrl.test(origin)) throw new Error('Use local HTTP baseUrl and origin only');
+        const url = pm.variables.replaceIn(pm.request.url.toString());
+        if (!url.startsWith(base + '/')) throw new Error('Request must target baseUrl');
+        const route = url.slice(base.length).split('?')[0];
+        if (route.includes('..')) throw new Error('Invalid request path');
+        pm.request.headers.remove('Cookie');
+        pm.request.headers.remove('x-csrf-token');
+        if (route === '/health') return;
+        const slot = pm.environment.get('activeSlot');
+        if (slot !== 'A' && slot !== 'B') throw new Error('Select a private environment with activeSlot A or B');
+        pm.request.headers.upsert({ key: 'Origin', value: origin });
+        const publicRoutes = new Set(['/auth/register', '/auth/resend-verification', '/auth/verify-email', '/auth/forgot-password', '/auth/reset-password', '/auth/login']);
+        if (!publicRoutes.has(route)) {
+          const token = pm.environment.get('session' + slot + '_token');
+          const csrf = pm.environment.get('session' + slot + '_csrf');
+          if (!token || !csrf) throw new Error('Selected session has no complete cookie pair; log in again');
+          pm.request.headers.upsert({ key: 'Cookie', value: 'lblms_session=' + token + '; lblms_csrf=' + csrf });
+          if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(pm.request.method)) {
+            pm.request.headers.upsert({ key: 'x-csrf-token', value: csrf });
+          }
+        }
+        const bodyFields = {
+          '/auth/register': ['email', 'firstName', 'lastName', 'contactNumber', 'password'],
+          '/auth/resend-verification': ['email'],
+          '/auth/verify-email': ['token'],
+          '/auth/forgot-password': ['email'],
+          '/auth/reset-password': ['token', 'newPassword'],
+          '/auth/login': ['email', 'password'],
+          '/auth/change-password': ['currentPassword', 'newPassword'],
+          '/auth/mfa/confirm': ['code'],
+          '/auth/mfa/verify': ['code']
+        };
+        for (const field of bodyFields[route] || []) {
+          const value = pm.environment.get(field);
+          if (typeof value !== 'string' || !value) throw new Error('Set local environment value: ' + field);
+          pm.variables.set(field + 'Json', JSON.stringify(value));
+        }
+      })();
+    language: text/javascript
+  - type: http:afterResponse
+    code: |-
+      (() => {
+        if (pm.response.code < 200 || pm.response.code >= 300) return;
+        const base = pm.variables.get('baseUrl');
+        const route = pm.variables.replaceIn(pm.request.url.toString()).slice(base.length).split('?')[0];
+        const slot = pm.environment.get('activeSlot');
+        if (slot !== 'A' && slot !== 'B') return;
+        const tokenKey = 'session' + slot + '_token';
+        const csrfKey = 'session' + slot + '_csrf';
+        if (route === '/auth/logout') {
+          pm.environment.unset(tokenKey);
+          pm.environment.unset(csrfKey);
+          return;
+        }
+        const transitions = new Set(['/auth/login', '/auth/change-password', '/auth/mfa/confirm', '/auth/mfa/verify']);
+        if (!transitions.has(route)) return;
+        const cookies = {};
+        for (const header of pm.response.headers.all()) {
+          if (header.key.toLowerCase() !== 'set-cookie') continue;
+          const match = /^(lblms_session|lblms_csrf)=([^;]*)/.exec(header.value);
+          if (match) cookies[match[1]] = match[2];
+        }
+        if (!cookies.lblms_session || !cookies.lblms_csrf) {
+          pm.environment.unset(tokenKey);
+          pm.environment.unset(csrfKey);
+          throw new Error('Session transition returned no complete cookie pair; do not reuse this slot');
+        }
+        pm.environment.set(tokenKey, cookies.lblms_session);
+        pm.environment.set(csrfKey, cookies.lblms_csrf);
+      })();
+    language: text/javascript

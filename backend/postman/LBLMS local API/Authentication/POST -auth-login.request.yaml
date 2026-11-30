@@ -1,0 +1,10 @@
+$kind: http-request
+name: POST /auth/login
+url: "{{baseUrl}}/auth/login"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: '{"email":{{emailJson}},"password":{{passwordJson}}}'
+order: 1000

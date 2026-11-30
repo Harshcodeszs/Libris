@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -7,8 +8,13 @@ from sqlalchemy.exc import ArgumentError
 from cryptography.fernet import Fernet
 
 
+BACKEND_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
+
+
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(extra="ignore", hide_input_in_errors=True)
+    model_config = SettingsConfigDict(
+        env_file=BACKEND_ENV_FILE, extra="ignore", hide_input_in_errors=True
+    )
 
     database_url: str = Field(repr=False)
 
@@ -30,7 +36,9 @@ def get_settings() -> Settings:
 
 
 class AuthSettings(BaseSettings):
-    model_config = SettingsConfigDict(extra="ignore", hide_input_in_errors=True)
+    model_config = SettingsConfigDict(
+        env_file=BACKEND_ENV_FILE, extra="ignore", hide_input_in_errors=True
+    )
 
     jwt_secret: str = Field(repr=False, min_length=32)
     mfa_encryption_key: str = Field(repr=False)

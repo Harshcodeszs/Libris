@@ -1,10 +1,11 @@
 import hmac
 import secrets
 from datetime import datetime, timedelta, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException, Request, Response
-from sqlalchemy import update
+from sqlalchemy import func, update
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from app.core.config import AuthSettings
@@ -12,18 +13,50 @@ from app.core.security import issue_jwt
 from app.models.auth_session import AuthSession
 
 FULL_LIFETIME = timedelta(hours=8)
-RESTRICTED_LIFETIME = timedelta(minutes=5)
+SCOPE_LIFETIMES = {
+    "password_change": timedelta(minutes=10),
+    "mfa_enroll": timedelta(minutes=10),
+    "mfa_pending": timedelta(minutes=5),
+    "full": FULL_LIFETIME,
+}
+IDLE_LIMITS = {"Student": timedelta(minutes=60), "Staff": timedelta(minutes=30)}
 
 
 def issue_session(db: Session, account_id: int, scope: str, settings: AuthSettings) -> tuple[str, int]:
-    lifetime = FULL_LIFETIME if scope == "full" else RESTRICTED_LIFETIME
+    lifetime = SCOPE_LIFETIMES[scope]
     session_id = uuid4()
     now = datetime.now(timezone.utc)
-    db.add(AuthSession(session_id=session_id, account_id=account_id, created_at=now, expires_at=now + lifetime))
+    db.add(AuthSession(
+        session_id=session_id, account_id=account_id, created_at=now,
+        last_activity_at=now, expires_at=now + lifetime,
+    ))
     db.flush()
     return issue_jwt(account_id, scope, settings.jwt_secret, lifetime, str(session_id)), int(
         lifetime.total_seconds()
     )
+
+
+def touch_full_session(
+    engine: Engine, session_id: UUID, account_id: int, account_type: str,
+    *, now: datetime | None = None,
+) -> bool:
+    """Atomically enforce idle and absolute deadlines without committing endpoint work."""
+    current = now if now is not None else func.statement_timestamp()
+    cutoff = current - IDLE_LIMITS[account_type]
+    statement = (
+        update(AuthSession)
+        .where(
+            AuthSession.session_id == session_id,
+            AuthSession.account_id == account_id,
+            AuthSession.revoked_at.is_(None),
+            AuthSession.expires_at > current,
+            AuthSession.last_activity_at > cutoff,
+        )
+        .values(last_activity_at=current)
+        .returning(AuthSession.session_id)
+    )
+    with engine.begin() as connection:
+        return connection.execute(statement).scalar_one_or_none() is not None
 
 
 def set_session_cookies(response: Response, token: str, age: int, settings: AuthSettings) -> None:

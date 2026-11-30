@@ -68,7 +68,8 @@ def test_browser_origin_required_for_public_auth_mutation():
     from app.core.config import AuthSettings, get_auth_settings
 
     app.dependency_overrides[get_auth_settings] = lambda: AuthSettings(
-        jwt_secret="a" * 48, mfa_encryption_key=Fernet.generate_key().decode()
+        jwt_secret="a" * 48, mfa_encryption_key=Fernet.generate_key().decode(),
+        allowed_origin="http://localhost:5173",
     )
     try:
         response = TestClient(app).post(
@@ -78,6 +79,147 @@ def test_browser_origin_required_for_public_auth_mutation():
     finally:
         app.dependency_overrides.clear()
     assert response.status_code == 403
+
+
+@pytest.fixture
+def authenticated_logout_client():
+    """Exercise the real HTTP guards without loading an account from PostgreSQL."""
+    from app.api.deps import current_principal
+    from app.core.config import AuthSettings, get_auth_settings
+    from app.db.session import get_db
+
+    session = SimpleNamespace(revoked_at=None)
+
+    class Database:
+        def __init__(self):
+            self.commits = 0
+
+        def commit(self):
+            self.commits += 1
+
+    db = Database()
+    app.dependency_overrides[current_principal] = lambda: SimpleNamespace(session=session)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_auth_settings] = lambda: AuthSettings(
+        jwt_secret="a" * 48, mfa_encryption_key=Fernet.generate_key().decode(),
+        allowed_origin="http://localhost:5173",
+    )
+    try:
+        with TestClient(app) as client:
+            client.cookies.set("lblms_session", "test-session", domain="testserver.local", path="/")
+            client.cookies.set("lblms_csrf", "test-csrf", domain="testserver.local", path="/")
+            yield client, session, db
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize(
+    ("csrf_cookie", "csrf_header"),
+    [
+        ("test-csrf", None),
+        ("test-csrf", "wrong-csrf"),
+        (None, "test-csrf"),
+    ],
+    ids=["missing-header", "mismatched-header", "missing-cookie"],
+)
+def test_logout_rejects_bad_csrf_without_revoking_session(
+    authenticated_logout_client, csrf_cookie, csrf_header
+):
+    client, session, db = authenticated_logout_client
+    if csrf_cookie is None:
+        client.cookies.delete("lblms_csrf")
+    headers = {"Origin": "http://localhost:5173"}
+    if csrf_header is not None:
+        headers["X-CSRF-Token"] = csrf_header
+
+    response = client.post("/auth/logout", headers=headers)
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "CSRF check failed"
+    assert session.revoked_at is None
+    assert db.commits == 0
+    assert not response.headers.get_list("set-cookie")
+    client.cookies.set("lblms_csrf", "test-csrf", domain="testserver.local", path="/")
+    retry = client.post(
+        "/auth/logout",
+        headers={"Origin": "http://localhost:5173", "X-CSRF-Token": "test-csrf"},
+    )
+    assert retry.status_code == 200
+    assert db.commits == 1
+
+
+@pytest.mark.parametrize("origin", [None, "https://untrusted.example"], ids=["missing", "wrong"])
+def test_logout_rejects_bad_origin_without_revoking_session(
+    authenticated_logout_client, origin
+):
+    client, session, db = authenticated_logout_client
+    headers = {"X-CSRF-Token": "test-csrf"}
+    if origin is not None:
+        headers["Origin"] = origin
+
+    response = client.post("/auth/logout", headers=headers)
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Origin not allowed"
+    assert session.revoked_at is None
+    assert db.commits == 0
+    assert not response.headers.get_list("set-cookie")
+    retry = client.post(
+        "/auth/logout",
+        headers={"Origin": "http://localhost:5173", "X-CSRF-Token": "test-csrf"},
+    )
+    assert retry.status_code == 200
+    assert db.commits == 1
+
+
+def test_logout_with_valid_origin_and_csrf_revokes_session_and_clears_cookies(
+    authenticated_logout_client,
+):
+    client, session, db = authenticated_logout_client
+
+    response = client.post(
+        "/auth/logout",
+        headers={"Origin": "http://localhost:5173", "X-CSRF-Token": "test-csrf"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["message"] == "Signed out"
+    assert session.revoked_at is not None
+    assert db.commits == 1
+    cookies = response.headers.get_list("set-cookie")
+    assert len(cookies) == 2
+    for name in ("lblms_session", "lblms_csrf"):
+        cookie = next(cookie for cookie in cookies if cookie.startswith(f"{name}="))
+        assert "Max-Age=0" in cookie
+        assert "Path=/" in cookie
+        assert name not in client.cookies
+
+
+@pytest.mark.parametrize("secure", [False, True], ids=["local-http", "production-https"])
+def test_session_cookies_have_expected_security_attributes(secure):
+    from fastapi import Response
+    from app.core.config import AuthSettings
+    from app.services.sessions import set_session_cookies
+
+    settings = AuthSettings(
+        jwt_secret="a" * 48, mfa_encryption_key=Fernet.generate_key().decode(),
+        cookie_secure=secure,
+    )
+    response = Response()
+    set_session_cookies(response, "signed-test-token", 300, settings)
+
+    cookies = response.headers.getlist("set-cookie")
+    assert len(cookies) == 2
+    session = next(cookie for cookie in cookies if cookie.startswith("lblms_session="))
+    csrf = next(cookie for cookie in cookies if cookie.startswith("lblms_csrf="))
+    for cookie in cookies:
+        assert "Max-Age=300" in cookie
+        assert "Path=/" in cookie
+        assert "SameSite=lax" in cookie
+        assert ("; Secure" in cookie) is secure
+    assert "; HttpOnly" in session
+    assert "; HttpOnly" not in csrf
+    assert csrf.split(";", 1)[0] != "lblms_csrf="
 
 
 def test_local_email_sender_never_returns_raw_token_to_client():
@@ -235,7 +377,8 @@ def test_staff_login_requires_password_change_then_mfa_before_full_access(monkey
                         (scopes.append(scope) or "signed-token", 300))
     app.dependency_overrides[get_db] = lambda: Database()
     app.dependency_overrides[get_auth_settings] = lambda: AuthSettings(
-        jwt_secret="a" * 48, mfa_encryption_key=Fernet.generate_key().decode()
+        jwt_secret="a" * 48, mfa_encryption_key=Fernet.generate_key().decode(),
+        allowed_origin="http://localhost:5173",
     )
     try:
         with TestClient(app) as client:
@@ -252,3 +395,61 @@ def test_staff_login_requires_password_change_then_mfa_before_full_access(monkey
     finally:
         app.dependency_overrides.clear()
     assert scopes == ["password_change", "mfa_enroll", "mfa_pending"]
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected_seconds"),
+    [
+        ("password_change", 600),
+        ("mfa_enroll", 600),
+        ("mfa_pending", 300),
+        ("full", 28800),
+    ],
+)
+def test_issued_session_lifetime_matches_scope_and_sets_initial_activity(scope, expected_seconds):
+    from app.core.config import AuthSettings
+    from app.services.sessions import issue_session, set_session_cookies
+    from fastapi import Response
+
+    class Database:
+        def add(self, session):
+            self.session = session
+
+        def flush(self):
+            pass
+
+    db = Database()
+    settings = AuthSettings(jwt_secret="a" * 48, mfa_encryption_key=Fernet.generate_key().decode())
+    token, age = issue_session(db, 17, scope, settings)
+    payload = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])
+
+    assert age == expected_seconds
+    assert payload["exp"] - payload["iat"] == expected_seconds
+    assert db.session.expires_at - db.session.created_at == timedelta(seconds=expected_seconds)
+    assert db.session.last_activity_at == db.session.created_at
+    response = Response()
+    set_session_cookies(response, token, age, settings)
+    assert all(f"Max-Age={expected_seconds}" in cookie for cookie in response.headers.getlist("set-cookie"))
+
+
+def test_concurrent_logins_keep_independent_session_ids():
+    from app.core.config import AuthSettings
+    from app.services.sessions import issue_session
+
+    class Database:
+        def __init__(self):
+            self.sessions = []
+
+        def add(self, session):
+            self.sessions.append(session)
+
+        def flush(self):
+            pass
+
+    db = Database()
+    settings = AuthSettings(jwt_secret="a" * 48, mfa_encryption_key=Fernet.generate_key().decode())
+    first, _ = issue_session(db, 17, "full", settings)
+    second, _ = issue_session(db, 17, "full", settings)
+    assert first != second
+    assert db.sessions[0].session_id != db.sessions[1].session_id
+    assert all(session.account_id == 17 and session.revoked_at is None for session in db.sessions)

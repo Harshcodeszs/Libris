@@ -49,3 +49,25 @@ backend/
 │   └── provision_superlibrarian.py       # Add: opt-in, local-only CLI that creates the reserved staff account.
 └── app/tests/
     └── test_provision_superlibrarian.py  # Add: test refusal, duplicate protection, and Argon2 hashing.
+
+
+# Session management
+backend/
+├── sql/
+│   ├── auth_session.sql                 # Update the fresh-install definition.
+│   └── auth_session_idle_timeout.sql    # Add a reviewed migration for existing databases.
+└── app/
+    ├── models/auth_session.py           # Map the new activity timestamp.
+    ├── services/sessions.py             # Set durations and check/touch activity.
+    ├── api/deps.py                      # Enforce inactivity on authenticated requests.
+    └── tests/
+        ├── test_foundation.py           # Check the updated mapping.
+        ├── test_auth.py                 # Cover issued durations and transitions.
+        └── test_authorization.py        # Cover idle expiry and revocation boundaries.
+
+| Session Type | Duration |
+|---|---|
+| Password change | 10 minutes |
+| MFA enrollment | 10 minutes |
+| MFA challenge | 5 minutes |
+| All authenticated roles | 8 hours |

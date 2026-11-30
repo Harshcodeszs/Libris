@@ -5,6 +5,7 @@ CREATE TABLE public.auth_session (
     account_id INTEGER NOT NULL
         REFERENCES public.account(account_id) ON DELETE RESTRICT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_activity_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     expires_at TIMESTAMPTZ NOT NULL,
     revoked_at TIMESTAMPTZ,
     CONSTRAINT auth_session_valid_expiry

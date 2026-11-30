@@ -8,12 +8,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import AuthSettings, get_auth_settings
-from app.core.security import decode_token
-from app.db.session import get_db
+from app.db.session import get_db, get_engine
 from app.models.account import Account
 from app.models.auth_session import AuthSession
 from app.models.librarian import Librarian
 from app.models.student import Student
+from app.services.sessions import touch_full_session
 
 
 @dataclass(frozen=True)
@@ -90,6 +90,10 @@ def current_principal(
         raise HTTPException(status_code=403, detail="Invalid account type")
     if profile is None:
         raise HTTPException(status_code=403, detail="Profile missing")
+    if payload["scope"] == "full" and not touch_full_session(
+        get_engine(), session_id, account_id, account.account_type
+    ):
+        raise HTTPException(status_code=401, detail="Session expired")
     return Principal(account, profile, role, payload["scope"], session)
 
 

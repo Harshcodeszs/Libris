@@ -1,0 +1,7 @@
+# Use this workspace to collaborate
+workspace:
+  id: 1b527f39-8264-4286-87ed-6a76a0d5d5c9
+
+localResources:
+  collections:
+    - ../backend/postman/LBLMS local API

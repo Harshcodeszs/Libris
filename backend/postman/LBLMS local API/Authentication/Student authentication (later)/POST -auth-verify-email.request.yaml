@@ -1,0 +1,10 @@
+$kind: http-request
+name: POST /auth/verify-email
+url: "{{baseUrl}}/auth/verify-email"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: '{"token":{{tokenJson}}}'
+order: 3000
