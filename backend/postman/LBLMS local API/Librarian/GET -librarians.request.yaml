@@ -1,0 +1,5 @@
+$kind: http-request
+name: GET /librarians
+url: "{{baseUrl}}/librarians"
+method: GET
+order: 2000

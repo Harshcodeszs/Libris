@@ -1,5 +1,5 @@
 $kind: http-request
 name: GET /students/{student_id}
-url: "{{baseUrl}}/students/{{student_id}}"
+url: http://127.0.0.1:8000/students/192021
 method: GET
 order: 3000
