@@ -1,5 +1,5 @@
 $kind: http-request
 name: GET /borrows/{}
-url: "{{baseUrl}}/borrows/{{borrow_id}}"
+url: "{{baseUrl}}/borrows/1"
 method: GET
 order: 3000

@@ -1,0 +1,5 @@
+$kind: http-request
+name: GET /fines/{fine_id}
+url: "{{baseUrl}}/fines/{{fine_id}}"
+method: GET
+order: 3000

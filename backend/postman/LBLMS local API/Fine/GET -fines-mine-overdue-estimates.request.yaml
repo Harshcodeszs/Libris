@@ -1,0 +1,5 @@
+$kind: http-request
+name: GET /fines/mine/overdue-estimates
+url: "{{baseUrl}}/fines/mine/overdue-estimates"
+method: GET
+order: 4000
