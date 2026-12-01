@@ -1,0 +1,16 @@
+$kind: http-request
+name: POST /librarians
+url: "{{baseUrl}}/librarians"
+method: POST
+order: 3000
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "first_name": "Ada",
+      "last_name": "Lovelace",
+      "email": "ada.lovelace@example.test",
+      "temporary_password": "ReplaceThis123"
+    }

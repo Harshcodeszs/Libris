@@ -168,6 +168,8 @@ def reset_password(db: Session, raw: str, password: str) -> None:
         raise HTTPException(422, "Password needs 8 characters, a letter, and a number")
     with db.begin():
         account = _consume(db, raw, "password_reset")
+        if not account.is_active:
+            raise HTTPException(400, "Invalid or expired token")
         account.password_hash = hash_password(password)
         if account.account_type == "Staff":
             account.must_change_password = True

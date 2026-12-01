@@ -1,0 +1,15 @@
+$kind: http-request
+name: PUT /librarians/{librarian_id}
+url: "{{baseUrl}}/librarians/{{librarian_id}}"
+method: PUT
+order: 4000
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "first_name": "Ada",
+      "last_name": "Byron",
+      "email": "ada.lovelace@example.test"
+    }

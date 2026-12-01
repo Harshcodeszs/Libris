@@ -14,15 +14,15 @@
 - [x] PostgreSQL schema
 - [x] Stored functions
 - [x] Database testing
-- [ ] Session table and database inventory verification
+- [x] Session table and database inventory verification
 
 ## Phase 4 — Backend Development (Current Phase)
 - [x] FastAPI foundation
 - [x] Local PostgreSQL connection
 - [x] Authentication and authorization
 - [ ] Services and business rules
-- [ ] API endpoints
-- [ ] Backend and API testing
+- [x] API endpoints
+- [x] Backend and API testing
 
 ## Phase 5 — System Integration
 - [ ] Connect frontend to backend

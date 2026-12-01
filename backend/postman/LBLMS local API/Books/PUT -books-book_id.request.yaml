@@ -9,8 +9,8 @@ body:
   type: json
   content: |-
     {
-      "title": "Updated book",
-      "author": "Example author",
-      "category": "Fiction",
+      "title": "Updated Test Book",
+      "author": "Test Author",
+      "category": "Technology",
       "status": "Available"
     }

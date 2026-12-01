@@ -2,15 +2,23 @@
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import Principal, require_roles
+from app.api.deps import Principal, require_roles, verify_origin
+from app.core.security import valid_password
 from app.db.session import get_db
 from app.models.account import Account
 from app.models.borrow import Borrow
-from app.schemas.librarian import LibrarianPage, LibrarianRead, StaffLibrarianRead
+from app.schemas.librarian import (
+    LibrarianCreateIn, LibrarianPage, LibrarianRead, LibrarianUpdateIn, StaffLibrarianRead,
+)
+from app.services.librarians import (
+    create_librarian as create_staff, deactivate_librarian as deactivate_staff,
+    update_librarian as update_staff,
+)
+from app.services.sessions import require_csrf
 
 
 router = APIRouter(prefix="/librarians", tags=["librarians"])
@@ -110,3 +118,54 @@ def get_librarian(
     if row is None:
         raise HTTPException(404, "Librarian not found")
     return StaffLibrarianRead.model_validate(row)
+
+
+def _written_profile(db: Session, librarian_id: int) -> StaffLibrarianRead:
+    librarians = func.public.get_librarian(librarian_id).table_valued(
+        *LIBRARIAN_COLUMNS
+    ).alias("librarians")
+    row = db.execute(_librarian_query(librarians)).mappings().one()
+    return StaffLibrarianRead.model_validate(row)
+
+
+def _validate_temporary_password(password: str | None) -> None:
+    if password is not None and (len(password) > 128 or not valid_password(password)):
+        raise HTTPException(422, "Temporary password needs 8–128 characters, a letter, and a number")
+
+
+@router.post("", response_model=StaffLibrarianRead, status_code=201)
+def create_librarian(
+    data: LibrarianCreateIn,
+    principal: Principal = Depends(super_reader),
+    _: None = Depends(require_csrf),
+    origin: None = Depends(verify_origin),
+    db: Session = Depends(get_db),
+) -> StaffLibrarianRead:
+    _validate_temporary_password(data.temporary_password)
+    return _written_profile(db, create_staff(db, data))
+
+
+@router.put("/{librarian_id}", response_model=StaffLibrarianRead)
+def update_librarian(
+    data: LibrarianUpdateIn,
+    librarian_id: int = Path(ge=1),
+    principal: Principal = Depends(super_reader),
+    _: None = Depends(require_csrf),
+    origin: None = Depends(verify_origin),
+    db: Session = Depends(get_db),
+) -> StaffLibrarianRead:
+    _validate_temporary_password(data.temporary_password)
+    update_staff(db, librarian_id, data)
+    return _written_profile(db, librarian_id)
+
+
+@router.delete("/{librarian_id}", status_code=204)
+def deactivate_librarian(
+    librarian_id: int = Path(ge=1),
+    principal: Principal = Depends(super_reader),
+    _: None = Depends(require_csrf),
+    origin: None = Depends(verify_origin),
+    db: Session = Depends(get_db),
+) -> Response:
+    deactivate_staff(db, librarian_id)
+    return Response(status_code=204)
