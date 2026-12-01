@@ -1,0 +1,16 @@
+$kind: http-request
+name: PUT /books/{book_id}
+url: "{{baseUrl}}/books/{{book_id}}"
+method: PUT
+order: 4000
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "title": "Updated book",
+      "author": "Example author",
+      "category": "Fiction",
+      "status": "Available"
+    }
