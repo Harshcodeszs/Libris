@@ -6,12 +6,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import String, cast, func, literal, or_, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import Principal, require_roles
+from app.api.deps import Principal, require_roles, verify_origin
 from app.db.session import get_db
 from app.models.account import Account
 from app.models.borrow import Borrow
 from app.models.fine import Fine
-from app.schemas.student import StaffStudentPage, StaffStudentRead, StudentRead
+from app.schemas.student import (
+    StaffStudentPage, StaffStudentRead, StudentProfileUpdateIn, StudentRead,
+)
+from app.services.sessions import require_csrf
+from app.services.students import update_own_student_profile
 
 
 router = APIRouter(prefix="/students", tags=["students"])
@@ -75,6 +79,32 @@ def get_my_student_profile(
     if row is None:
         raise HTTPException(404, "Student not found")
     return StudentRead.model_validate(row)
+
+
+@router.put("/me", response_model=StudentRead)
+def update_my_student_profile(
+    data: StudentProfileUpdateIn,
+    principal: Principal = Depends(student_reader),
+    _: None = Depends(require_csrf),
+    origin: None = Depends(verify_origin),
+    db: Session = Depends(get_db),
+) -> StudentRead:
+    try:
+        update_own_student_profile(
+            db, principal.account.account_id, principal.profile.student_id, data,
+        )
+        students = func.public.get_student(
+            principal.profile.student_id,
+        ).table_valued(*STUDENT_COLUMNS).alias("students")
+        row = db.execute(_student_query(students)).mappings().one_or_none()
+        if row is None:
+            raise HTTPException(404, "Student not found")
+        result = StudentRead.model_validate(row)
+        db.commit()
+        return result
+    except Exception:
+        db.rollback()
+        raise
 
 
 @router.get("", response_model=StaffStudentPage)

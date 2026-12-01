@@ -1,0 +1,15 @@
+$kind: http-request
+name: PUT /students/me
+url: "{{baseUrl}}/students/me"
+method: PUT
+order: 4000
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "first_name": "Ana",
+      "last_name": "Cruz",
+      "contact_number": "+63 917 123 4567"
+    }
