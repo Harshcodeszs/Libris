@@ -1,9 +1,10 @@
 """Role-scoped recorded Fine data and unrecorded overdue projections."""
 
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class FineStudent(BaseModel):
@@ -107,3 +108,27 @@ class EstimatePage(BaseModel):
 
 class StaffEstimatePage(EstimatePage):
     items: list[StaffOverdueEstimate]
+
+
+class FineIssueIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    student_id: int = Field(ge=1)
+    borrow_id: int | None = Field(default=None, ge=1)
+    reason: Literal["Damaged", "Lost"]
+    amount: str
+
+    @field_validator("amount")
+    @classmethod
+    def valid_amount(cls, value: str) -> str:
+        import re
+
+        if not re.fullmatch(r"(?:0|[1-9][0-9]{0,7})(?:\.[0-9]{1,2})?", value):
+            raise ValueError("Amount must have at most eight whole and two decimal digits")
+        if Decimal(value) <= 0:
+            raise ValueError("Amount must be greater than zero")
+        return value
+
+
+class FineSettlementIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")

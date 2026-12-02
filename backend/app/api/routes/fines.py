@@ -5,11 +5,11 @@ from decimal import Decimal
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from sqlalchemy import Date, Integer, Numeric, String, case, cast, exists, func, literal, or_, select
 from sqlalchemy.orm import Session, aliased
 
-from app.api.deps import Principal, require_roles
+from app.api.deps import Principal, require_roles, verify_origin
 from app.db.session import get_db
 from app.models.account import Account
 from app.models.book import Book
@@ -18,8 +18,11 @@ from app.models.fine import Fine
 from app.models.librarian import Librarian
 from app.models.student import Student
 from app.schemas.fine import (
-    EstimatePage, FinePage, FineRead, StaffEstimatePage, StaffFinePage, StaffFineRead,
+    EstimatePage, FineIssueIn, FinePage, FineRead, FineSettlementIn,
+    StaffEstimatePage, StaffFinePage, StaffFineRead,
 )
+from app.services import fines as fine_writes
+from app.services.sessions import require_csrf
 
 
 router = APIRouter(prefix="/fines", tags=["fines"])
@@ -355,3 +358,44 @@ def get_fine(
     if row is None:
         raise HTTPException(404, "Fine not found")
     return _fine_view(row, staff=staff)
+
+
+def _written_fine(db: Session, fine_id: int) -> StaffFineRead:
+    fines = func.public.get_fine(fine_id).table_valued(*FINE_COLUMNS).alias("fines")
+    row = db.execute(_fine_query(fines)).mappings().one()
+    return _fine_view(row, staff=True)
+
+
+@router.post("", response_model=StaffFineRead, status_code=201)
+def issue_fine(
+    data: FineIssueIn, principal: Principal = Depends(staff_reader),
+    _: None = Depends(require_csrf), origin: None = Depends(verify_origin),
+    db: Session = Depends(get_db),
+) -> StaffFineRead:
+    return _written_fine(db, fine_writes.issue(
+        db, data.student_id, data.borrow_id, data.reason, Decimal(data.amount),
+    ))
+
+
+@router.post("/{fine_id}/pay", response_model=StaffFineRead)
+def pay_fine(
+    data: FineSettlementIn | None = None, fine_id: int = Path(ge=1),
+    principal: Principal = Depends(staff_reader),
+    _: None = Depends(require_csrf), origin: None = Depends(verify_origin),
+    db: Session = Depends(get_db),
+) -> StaffFineRead:
+    return _written_fine(db, fine_writes.settle(
+        db, fine_id, principal.profile.librarian_id, waive=False,
+    ))
+
+
+@router.post("/{fine_id}/waive", response_model=StaffFineRead)
+def waive_fine(
+    data: FineSettlementIn | None = None, fine_id: int = Path(ge=1),
+    principal: Principal = Depends(staff_reader),
+    _: None = Depends(require_csrf), origin: None = Depends(verify_origin),
+    db: Session = Depends(get_db),
+) -> StaffFineRead:
+    return _written_fine(db, fine_writes.settle(
+        db, fine_id, principal.profile.librarian_id, waive=True,
+    ))

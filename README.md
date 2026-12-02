@@ -1,145 +1,351 @@
 # Libris — Library Borrowing System
 
-A browser-based library borrowing system built with **React 18**, **Vite 6**, **Tailwind CSS 3**, and **React Router 6**. Data is persisted in `localStorage`; no backend is included.
+Libris is a web-based library borrowing and management system designed to simplify book inventory, borrowing requests, loan management, fine settlement, and staff administration.
 
-## Getting started
+The system supports three roles: Student, Librarian, and Superlibrarian.
+
+## Development Status
+
+**Current phase: preparing frontend–backend integration.**
+
+| Module | Status |
+|---|---|
+| Frontend browser-local implementation | Implemented; some UI workflows still awaiting owner verification |
+| Database Schema | Completed |
+| PostgreSQL Stored Routines | Completed |
+| Authentication API | Completed |
+| Books API | Completed |
+| Students API | Completed |
+| Librarians API | Completed |
+| Borrowing API | Completed |
+| Fines API | Completed |
+| Frontend–Backend Integration | Pending |
+| End-to-End Testing | Pending |
+| Production Deployment | Pending |
+
+The backend APIs are completed and independently verified, including guarded local-database tests and owner API smoke tests. The React frontend is a separate browser-local implementation: its data and sign-in flows still use `localStorage`, not the FastAPI sessions or PostgreSQL database. Frontend integration, end-to-end testing, and production deployment remain pending.
+
+## Technology Stack
+
+### Frontend
+
+- React 18
+- Vite 6
+- Tailwind CSS 3
+- React Router 6
+
+### Backend
+
+- Python
+- FastAPI
+- SQLAlchemy
+- Pydantic
+- Psycopg
+
+### Database
+
+- PostgreSQL
+- PL/pgSQL stored functions
+- pgAdmin for local database management
+- Neon PostgreSQL for planned cloud deployment
+
+### Authentication and Security
+
+- Argon2 password hashing
+- JWT-based authentication
+- HTTP-only session cookies
+- Database-backed session management
+- Role-based access control
+- CSRF and Origin validation
+- TOTP multi-factor authentication for staff
+- Email verification and password recovery
+- Resend delivery adapter (production delivery unverified)
+
+### Development and Testing
+
+- Git and GitHub
+- Postman
+- Pytest
+- Vite
+
+## System Architecture
+
+```text
+React/Vite frontend → browser-local operations and localStorage (current)
+                   ⇢ FastAPI REST API (integration pending)
+                     → routes, authorization and services
+                     → SQLAlchemy + PostgreSQL routines
+                     → PostgreSQL account, inventory and loan data
+```
+
+## Implemented Features
+
+The roles and workflows below exist in the frontend and/or backend, but the frontend does **not** yet call the backend. Frontend workflows must be rechecked after integration; backend rules below describe the API, not a completed end-to-end system.
+
+### Student
+
+- Register and verify an account.
+- Sign in and recover passwords.
+- Browse and search the book catalog.
+- View book details and availability.
+- Submit and cancel borrowing requests.
+- View current and historical loans.
+- Monitor due dates and overdue charges.
+- View recorded fines and settlement history.
+- Manage personal profile and password.
+
+### Librarian
+
+- Monitor library operations through a dashboard.
+- Manage book inventory.
+- Approve or reject borrowing requests.
+- Issue loans directly at the library counter.
+- Process book returns.
+- View student profiles and borrowing history.
+- Issue Damaged and Lost fines subject to business rules.
+- Record fine payments and waivers.
+
+### Superlibrarian
+
+- Access all librarian functionalities.
+- Create and manage librarian accounts.
+- Deactivate librarian accounts while preserving history.
+- Monitor staff workload and system-wide operations.
+
+## Borrowing Rules
+
+- Each book record represents one physical copy.
+- Book statuses include Available, Borrowed, Lost, and Damaged.
+- Pending requests do not change book availability.
+- Students may have a maximum of five pending and active loans combined.
+- Pending requests do not automatically expire.
+- The borrowing period is fixed at 14 days from approval or desk issuance.
+- Due dates are calculated by the backend using Asia/Manila.
+- Approving or issuing a copy automatically rejects competing pending requests.
+- Students may cancel their own pending requests.
+- Unpaid fines and active overdue loans block new borrowing.
+- Outstanding fines do not prevent book returns.
+- Books with pending requests or active loans cannot be removed.
+- Historical borrowing records are preserved.
+
+## Fine Management
+
+- Overdue charges accumulate at PHP 5 per day per overdue item.
+- Active overdue loans display estimated charges.
+- Overdue charges continue accumulating until the book is returned.
+- Returning an overdue book creates a recorded unpaid fine.
+- Manual Overdue fine issuance is prohibited.
+- Damaged and Lost fines may be manually issued by authorized staff.
+- Linked Lost fines require a returned loan; standalone Lost fines require that the student has no active loans.
+- Creating a manual fine does not resolve a loan or change a book's status.
+- An existing Overdue fine linked to an active loan cannot be settled until the loan is returned.
+- Only unpaid recorded fines can be paid or waived.
+- Duplicate settlements are prohibited.
+- Fine amounts and settlement history are preserved.
+- Fine deletion and partial payments are not supported.
+
+Payments are handled physically at the library counter. Library staff record payments in the system. No online payment gateway is included.
+
+## Database
+
+The PostgreSQL database consists of eight tables:
+
+| Table | Purpose |
+|---|---|
+| account | Authentication credentials and account state |
+| auth_token | Email verification and password recovery |
+| auth_session | Session management and revocation |
+| student | Student profiles |
+| librarian | Staff profiles and roles |
+| book | Physical book inventory |
+| borrow | Borrowing requests and loan records |
+| fine | Recorded fines and settlement history |
+
+The schema in `docs/LBLMS_Neon_PostgreSQL_Schema.sql` defines seven tables; `backend/sql/auth_session.sql` adds the eighth, `auth_session`, for new local databases. `backend/sql/auth_session_idle_timeout.sql` is a migration for an **existing** session table, not a second step for a new database. Approved routines are in `backend/sql/routines/01_student.sql` through `05_fine.sql`. The backend service layer handles authorization, business rules, row locking, and transactions while reusing PostgreSQL routines.
+
+## Getting Started
+
+### Prerequisites
+
+- Node.js and npm
+- Python 3.11 or newer
+- PostgreSQL
+- Git
+
+### Frontend Setup
+
+From the project root:
 
 ```bash
 npm install
 npm run dev
 ```
 
-Open the printed URL (usually `http://localhost:5173`).
+Vite prints its local URL (normally):
 
-Other scripts:
-
-| Command | What it does |
-| --- | --- |
-| `npm run dev` | Start the Vite dev server with hot reload |
-| `npm run build` | Produce a production build in `dist/` |
-| `npm run preview` | Serve the production build locally |
-
-## First run
-
-The application starts with an empty local database: no books, students, staff accounts, loans, or fines.
-
-- Students can register with a `@gmail.com` address.
-- Registration requires opening a confirmation link before the account becomes active.
-- There is no built-in bootstrap for the first superlibrarian. Staff accounts must be provisioned separately before staff dashboards can be used.
-- Email delivery is not configured in this frontend. Verification and reset links are generated locally and must be delivered by external infrastructure; the interface does not display them.
-
-## Borrowing rules
-
-- Students submit a **borrow request**; a librarian or superlibrarian approves or declines it.
-- The copy stays `Available` while a request is pending. It is only marked `Borrowed` when the request is approved.
-- Approving a request starts a **14-day loan** from the approval date.
-- A student may have at most **5 active loans and pending requests combined**.
-- Overdue fines are **₱5 per day** per item.
-- Students with any **unpaid fine** cannot request or borrow until it is paid or waived.
-- If several students request the same copy, approving one automatically declines the others.
-- Students can cancel their own pending requests before they are reviewed.
-- Each book row represents **one physical copy**; its status is `Available`, `Borrowed`, `Lost`, or `Damaged`.
-- A book with active loans cannot be deleted. Historical borrow records are kept even after a book or librarian is removed.
-
-## What each role can do
-
-### Students
-
-- Browse and search the catalog, view book details, and request available copies.
-- Track pending requests, current and past loans, including due dates and overdue status.
-- Cancel a request that has not been reviewed yet.
-- View outstanding fines and payment status.
-- Pay fines physically at the library counter.
-- Regain borrowing privileges once all outstanding fines
-  are marked as paid or waived by library staff.
-- Edit their profile and change their password.
-
-### Librarians
-
-- Dashboard with live counts, pending requests, and an overdue shelf.
-- Review the **Borrow requests** queue: approve a request to issue the loan, or decline it.
-- Add, edit, and remove books.
-- Issue and return loans directly at the desk, with confirmation dialogs.
-- Look up students and review their borrowing history.
-- Receive fine payments at the library counter and mark
-  fines as paid in the system.
-- Waive fines when appropriate.
-
-### Superlibrarians
-
-- Everything librarians can do.
-- Create, edit, and delete librarian accounts.
-- See staff workload and system-wide oversight stats.
-
-## Local data
-
-All data lives under the `libris.db.v1` key in `localStorage`.
-
-- Use **Profile → Clear local data**, or
-- Clear the key manually in DevTools:
-
-```js
-localStorage.removeItem('libris.db.v1')
+```text
+http://localhost:5173
 ```
 
-Reload the page and an empty database is created automatically.
+### Backend Setup
 
-## Project structure
+Navigate to the backend directory:
 
-```
-src/
-  components/
-    books/        Book cover rendering
-    layout/       App shell, navigation, public layout
-    ui/           Reusable UI components
-  context/        Auth and toast providers
-  lib/            Local database, auth, rules, helpers
-  pages/
-    auth/         Sign-in, registration, verification,
-                  forgot and reset password
-    student/      Dashboard, catalog, loans, fines
-    librarian/    Dashboard, requests, books, loans,
-                  students, fines
-    super/        Dashboard, librarian management
-  App.jsx         Route map and role guards
+```bash
+cd backend
+python -m venv .venv
 ```
 
+Activate the virtual environment (`.venv\Scripts\Activate.ps1` in PowerShell, `source .venv/bin/activate` on macOS/Linux), then, from `backend/`, install dependencies from `pyproject.toml`:
+
+```bash
+python -m pip install -e ".[test]"
+```
+
+Create a private, Git-ignored `backend/.env`: set `DATABASE_URL` (a `postgresql+psycopg` URL), `JWT_SECRET` (at least 32 characters), and `MFA_ENCRYPTION_KEY` (a valid Fernet key). `ALLOWED_ORIGIN` defaults to `http://localhost:5173`; `COOKIE_SECURE` defaults to false for local HTTP. Email uses a local in-memory sender by default (`EMAIL_PROVIDER=local`); Resend requires `EMAIL_PROVIDER=resend`, `RESEND_API_KEY`, `EMAIL_FROM`, and `EMAIL_LINK_BASE_URL`. Never use real credentials in tracked files.
+
+After you create a **local** database, review and manually apply `docs/LBLMS_Neon_PostgreSQL_Schema.sql` to an empty database, then `backend/sql/auth_session.sql` and the five numbered scripts in `backend/sql/routines/` in order. Apply `backend/sql/auth_session_idle_timeout.sql` only to an older session table that lacks `last_activity_at`; database changes and external connections require owner approval.
+
+If needed, provision the first Superlibrarian **only against a local database**, with the owner's approval: from `backend/`, run `python -m scripts.provision_superlibrarian --execute --email <email> --first-name <first> --last-name <last>`; the script prompts securely for a temporary password and refuses remote connections.
+
+Start the backend:
+
+```bash
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+API documentation:
+
+```text
+http://127.0.0.1:8000/docs
+```
+
+Never commit real credentials, environment files, session tokens, or private Postman environments.
+
+## Project Structure
+
+```text
 Lblms/
-├── docs/                         # Keep planning documents in place.
+├── backend/
+│   ├── app/
+│   │   ├── api/
+│   │   │   └── routes/
+│   │   ├── core/
+│   │   ├── db/
+│   │   ├── models/
+│   │   ├── schemas/
+│   │   ├── services/
+│   │   ├── tests/
+│   │   └── main.py
+│   ├── postman/
+│   ├── scripts/
+│   ├── sql/
+│   │   └── routines/
+│   └── pyproject.toml
+├── docs/
+│   ├── LBLMS_Neon_PostgreSQL_Schema.sql
+│   ├── FEATURE_TRACKER.md
+│   └── Write/
+├── postman/              # Private local environments are Git-ignored
 ├── public/
-│   └── favicon.svg                # Keep the app's public icon in place.
 ├── src/
-│   ├── components/                # Keep shared books/, layout/, and ui/ components.
-│   ├── context/                   # Keep AuthContext.jsx and ToastContext.jsx.
-│   ├── lib/                       # Keep current browser-data and helper modules for now.
+│   ├── components/
+│   ├── context/
+│   ├── lib/
 │   ├── pages/
-│   │   ├── auth/                  # Group account-access screens.
-│   │   │   ├── Login.jsx          # Sign-in screen; move from pages/.
-│   │   │   ├── Register.jsx       # Student registration; move from pages/.
-│   │   │   ├── VerifyEmail.jsx    # Registration confirmation; move from pages/.
-│   │   │   ├── ForgotPassword.jsx # Reset-request screen; move from pages/.
-│   │   │   ├── ResetPassword.jsx  # Password-reset screen; move from pages/.
-│   │   │   └── ChangePassword.jsx # Signed-in password change; move from pages/.
-│   │   ├── student/               # Keep student screens.
-│   │   ├── librarian/             # Keep librarian screens.
-│   │   ├── super/                 # Keep superlibrarian screens.
-│   │   └── Landing.jsx, Profile.jsx, Forbidden.jsx, NotFound.jsx
-│   ├── App.jsx                    # Keep the route map.
-│   ├── main.jsx                   # Keep the Vite entry point.
-│   └── index.css                  # Keep global styles.
-├── wireframes/                    # Keep generator, gallery, and SVGs together.
-├── index.html                     # Keep Vite's HTML entry.
-└── package.json, package-lock.json, *config.js
+│   │   ├── auth/
+│   │   ├── student/
+│   │   ├── librarian/
+│   │   └── super/
+│   ├── App.jsx
+│   ├── main.jsx
+│   └── index.css
+├── tests/                # Frontend Node tests
+├── wireframes/
+├── .gitignore
+├── index.html
+├── package.json
+├── package-lock.json
+└── README.md
+```
 
+## Testing
 
+| Verification | Result |
+|---|---|
+| Backend guarded test suite | 442 passed |
+| Backend offline test suite | 372 passed, 70 skipped |
+| Frontend test suite | 42 passed |
+| Frontend production build | Passed |
+| Manual API smoke testing | Passed |
 
-## Notes
+The guarded result is from the previously verified local `Libris_Test` run, not a production test. It requires an explicitly configured `LBLMS_TEST_DATABASE_URL` pointing to local `127.0.0.1`/`Libris_Test`; the test guard checks database identity and schema before writing synthetic records. Do not run against a live or shared database. Backend commands, from `backend/` after installing the test extra:
 
-- This is a browser-only build. Data, accounts, loans, fines, and sessions are stored in `localStorage`.
-- Passwords are hashed with a small local helper in `src/lib/hash.js`; do not reuse it in production.
-- Email verification, password reset delivery, and staff provisioning require external infrastructure and are not included.
-- Fine payment is recorded locally and does not process real payments.
-- The interface is responsive and works down to small mobile widths.
-- Fine payments are handled physically at the library
-  counter. Library staff receive payments and mark fines
-  as paid in the system. No online payment gateway is included.
+```bash
+python -m pytest -q
+python -m pytest -q --run-db-integration  # only with an approved local Libris_Test URL
+```
+
+Frontend commands, from the repository root:
+
+```bash
+node --test tests/*.test.mjs
+npm run build
+```
+
+## Frontend Scripts
+
+| Command | Description |
+|---|---|
+| npm run dev | Start the development server |
+| npm run build | Generate a production build |
+| npm run preview | Preview the production build |
+| node --test tests/*.test.mjs | Run the frontend Node tests from the project root |
+
+## Planned Deployment
+
+| Component | Platform |
+|---|---|
+| Frontend | Vercel |
+| Backend | Render |
+| Database | Neon PostgreSQL |
+| Email Delivery | Resend |
+
+Production deployment and live email delivery have not yet been verified.
+
+## Known Limitations
+
+- The frontend currently uses localStorage-based domain operations.
+- Frontend authentication is not yet connected to backend sessions.
+- Active-loan lost-copy resolution remains deferred.
+- Manual fine issuer attribution is not stored.
+- Legacy overdue fine records may cause estimate discrepancies.
+- Multiple manual Damaged or Lost charges are permitted.
+- Partial fine payments are not supported.
+- Production security and end-to-end behavior require further verification.
+- The local email sender does not deliver messages; production Resend delivery is unverified.
+
+## Development Roadmap
+
+- [x] System planning and documentation
+- [x] UI design and wireframes
+- [x] Browser-local frontend implementation
+- [ ] Remaining frontend UI verification
+- [x] Database implementation
+- [x] PostgreSQL stored routines
+- [x] Backend foundation
+- [x] Authentication and session management
+- [x] Read APIs
+- [x] Write APIs
+- [x] Automated backend testing
+- [x] Manual API testing
+- [ ] Frontend–backend integration
+- [ ] Deferred business-rule improvements
+- [ ] End-to-end testing
+- [ ] Production deployment
+
+## Project Status
+
+Libris is under active development. The frontend and backend API implementation milestones are complete, but the system is not yet production-ready.
+
+The next major milestone is integrating the React frontend with the FastAPI backend and PostgreSQL database.
