@@ -83,7 +83,7 @@ export function logout() {
   db.session = null
   saveDB(db)
 }
-
+//Student Registration
 export function registerStudent(values) {
   const email = normalizeEmail(values.email)
   if (!isGmail(email)) throw new Error('Registration requires a valid @gmail.com address.')
@@ -127,7 +127,7 @@ export function resendRegistration(email, previousToken) {
   saveDB(db)
   return pending
 }
-
+// Confirm Registration
 export function confirmRegistration(token) {
   if (!token) throw new Error('This confirmation link is missing its token.')
   const db = getDB()
@@ -248,7 +248,7 @@ function assertLibrarianEmail(email, ignoreId = null) {
   if (clash) throw new Error('Another account already uses this email address.')
   return normalized
 }
-
+// Create Librarian
 export function createLibrarian({ firstName, lastName, email, password }) {
   if (!firstName.trim() || !lastName.trim()) throw new Error('First and last name are required.')
   const normalized = assertLibrarianEmail(email)
@@ -291,26 +291,8 @@ export function updateLibrarian(librarianId, { firstName, lastName, email, passw
   return librarian
 }
 
-export function deleteLibrarian(librarianId) {
-  const db = getDB()
-  const librarian = db.librarians.find((item) => item.librarian_id === Number(librarianId))
-  if (!librarian) throw new Error('Librarian not found.')
-
-  db.librarians = db.librarians.filter(
-    (item) => item.librarian_id !== librarian.librarian_id,
-  )
-  // Keep transaction history intact; the UI renders a "Former librarian" fallback.
-  db.borrows = db.borrows.map((borrow) =>
-    borrow.librarian_id === librarian.librarian_id
-      ? {
-          ...borrow,
-          librarian_id: null,
-          processed_by_role: borrow.processed_by_role || ROLE.LIBRARIAN,
-        }
-      : borrow,
-  )
-  saveDB(db)
-  return true
+export function deleteLibrarian() {
+  throw new Error('Librarian deletion is temporarily unavailable to preserve loan history.')
 }
 
 export function updateOwnProfile(role, id, { firstName, lastName, contactNumber }) {
