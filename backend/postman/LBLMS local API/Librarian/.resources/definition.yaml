@@ -1,0 +1,3 @@
+$kind: collection
+description: Authenticated Librarian profile and Superlibrarian directory reads.
+order: 3000

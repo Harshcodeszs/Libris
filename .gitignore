@@ -8,6 +8,27 @@ coverage/
 .env.*
 !.env.example
 
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.coverage
+.coverage.*
+coverage.xml
+.venv/
+venv/
+
+/postman/environments/
+/postman/globals/
+/backend/postman/**/environments/
+/backend/postman/**/globals/
+/.postman/environments/
+/.postman/globals/
+*.postman_environment.json
+*.postman_globals.json
+
 .DS_Store
 Thumbs.db
 

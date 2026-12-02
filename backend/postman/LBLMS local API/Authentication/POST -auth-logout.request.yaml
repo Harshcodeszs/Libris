@@ -1,0 +1,5 @@
+$kind: http-request
+name: POST /auth/logout
+url: "{{baseUrl}}/auth/logout"
+method: POST
+order: 3000

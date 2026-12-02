@@ -1,0 +1,5 @@
+$kind: http-request
+name: POST /fines/{fine_id}/pay
+url: "{{baseUrl}}/fines/{{fineId}}/pay"
+method: POST
+order: 2200

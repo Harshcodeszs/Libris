@@ -1,0 +1,16 @@
+$kind: http-request
+name: PUT /students/me
+url: "{{baseUrl}}/students/me"
+method: PUT
+order: 4000
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "first_name": "Updated",
+      "last_name": "Student",
+      "contact_number": "09123456789",
+      "max_loan": 100
+    }

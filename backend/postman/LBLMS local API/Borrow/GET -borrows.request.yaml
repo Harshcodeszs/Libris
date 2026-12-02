@@ -1,0 +1,5 @@
+$kind: http-request
+name: GET /borrows
+url: "{{baseUrl}}/borrows"
+method: GET
+order: 2000

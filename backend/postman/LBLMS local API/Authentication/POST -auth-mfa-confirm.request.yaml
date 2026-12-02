@@ -1,0 +1,10 @@
+$kind: http-request
+name: POST /auth/mfa/confirm
+url: "{{baseUrl}}/auth/mfa/confirm"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: '{"code":{{codeJson}}}'
+order: 6000

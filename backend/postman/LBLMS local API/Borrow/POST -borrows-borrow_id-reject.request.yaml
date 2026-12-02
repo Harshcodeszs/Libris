@@ -1,0 +1,13 @@
+$kind: http-request
+name: POST /borrows/{borrow_id}/reject
+url: "{{baseUrl}}/borrows/{{borrowId}}/reject"
+method: POST
+order: 2400
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "reason": "Copy unavailable"
+    }

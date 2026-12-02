@@ -1,0 +1,99 @@
+"""Offline ownership, access and query validation for Borrowing reads."""
+
+from types import SimpleNamespace
+
+import pytest
+from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
+
+from app.api.deps import Principal, current_principal
+from app.core.config import AuthSettings, get_auth_settings
+from app.db.session import get_db
+from app.main import app
+
+
+@pytest.fixture
+def client():
+    class EmptyDatabase:
+        def scalar(self, statement):
+            return 0
+
+        def execute(self, statement):
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(
+                all=lambda: [], one_or_none=lambda: None
+            ))
+
+    previous = app.dependency_overrides.copy()
+    app.dependency_overrides[get_db] = lambda: EmptyDatabase()
+    app.dependency_overrides[get_auth_settings] = lambda: AuthSettings(
+        jwt_secret="t" * 48, mfa_encryption_key=Fernet.generate_key().decode(),
+        _env_file=None,
+    )
+    try:
+        with TestClient(app) as instance:
+            yield instance
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(previous)
+
+
+def sign_in_as(role, scope="full"):
+    student = role == "Student"
+    return Principal(
+        account=SimpleNamespace(account_type="Student" if student else "Staff",
+                                email_verified_at=object() if student else None,
+                                must_change_password=False, mfa_enabled=not student),
+        profile=SimpleNamespace(student_id=192021, librarian_id=1209022, role=role),
+        role=role, scope=scope, session=SimpleNamespace(),
+    )
+
+
+@pytest.mark.parametrize("path", ["/borrows/mine", "/borrows", "/borrows/123"])
+def test_borrow_reads_require_authentication(client, path):
+    assert client.get(path).status_code == 401
+
+
+@pytest.mark.parametrize("role", ["Librarian", "Superlibrarian"])
+def test_staff_cannot_access_student_mine(client, role):
+    app.dependency_overrides[current_principal] = lambda: sign_in_as(role)
+    assert client.get("/borrows/mine").status_code == 403
+
+
+def test_students_cannot_list_staff_borrows(client):
+    app.dependency_overrides[current_principal] = lambda: sign_in_as("Student")
+    assert client.get("/borrows").status_code == 403
+
+
+@pytest.mark.parametrize("scope", ["mfa_pending", "password_change", "mfa_enroll"])
+@pytest.mark.parametrize("path", ["/borrows/mine", "/borrows", "/borrows/123"])
+def test_incomplete_sessions_cannot_read_borrows(client, path, scope):
+    role = "Student" if path == "/borrows/mine" else "Librarian"
+    app.dependency_overrides[current_principal] = lambda: sign_in_as(role, scope)
+    assert client.get(path).status_code == 403
+
+
+def test_staff_gets_empty_directory(client):
+    app.dependency_overrides[current_principal] = lambda: sign_in_as("Librarian")
+    assert client.get("/borrows").json() == {
+        "items": [], "total": 0, "limit": 20, "offset": 0
+    }
+
+
+@pytest.mark.parametrize("query", [
+    "status=missing", "limit=0", "limit=101", "offset=-1",
+    "q=" + "a" * 101, "student_id=abc",
+])
+def test_list_rejects_invalid_queries(client, query):
+    app.dependency_overrides[current_principal] = lambda: sign_in_as("Librarian")
+    assert client.get(f"/borrows?{query}").status_code == 422
+
+
+@pytest.mark.parametrize("query", ["status=missing", "limit=0", "offset=-1"])
+def test_mine_rejects_invalid_queries(client, query):
+    app.dependency_overrides[current_principal] = lambda: sign_in_as("Student")
+    assert client.get(f"/borrows/mine?{query}").status_code == 422
+
+
+def test_missing_borrow_returns_404_for_staff(client):
+    app.dependency_overrides[current_principal] = lambda: sign_in_as("Superlibrarian")
+    assert client.get("/borrows/2147483647").status_code == 404

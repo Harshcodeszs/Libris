@@ -1,0 +1,5 @@
+$kind: http-request
+name: POST /borrows/{borrow_id}/cancel
+url: "{{baseUrl}}/borrows/{{borrowId}}/cancel"
+method: POST
+order: 2200

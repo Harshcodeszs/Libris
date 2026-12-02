@@ -1,0 +1,5 @@
+$kind: http-request
+name: POST /fines/{fine_id}/waive
+url: "{{baseUrl}}/fines/{{fineId}}/waive"
+method: POST
+order: 2300
