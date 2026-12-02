@@ -9,7 +9,8 @@ body:
   type: json
   content: |-
     {
-      "first_name": "Ana",
-      "last_name": "Cruz",
-      "contact_number": "+63 917 123 4567"
+      "first_name": "Updated",
+      "last_name": "Student",
+      "contact_number": "09123456789",
+      "max_loan": 100
     }

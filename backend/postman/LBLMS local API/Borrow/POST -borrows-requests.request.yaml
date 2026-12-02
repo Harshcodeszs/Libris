@@ -1,0 +1,13 @@
+$kind: http-request
+name: POST /borrows/requests
+url: "{{baseUrl}}/borrows/requests"
+method: POST
+order: 2100
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "book_id": 1
+    }

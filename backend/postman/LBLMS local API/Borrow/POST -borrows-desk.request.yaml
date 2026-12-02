@@ -1,0 +1,14 @@
+$kind: http-request
+name: POST /borrows/desk
+url: "{{baseUrl}}/borrows/desk"
+method: POST
+order: 2500
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "student_id": 192021,
+      "book_id": 1
+    }

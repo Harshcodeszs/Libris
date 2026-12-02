@@ -2,17 +2,22 @@
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import Principal, require_roles
+from app.api.deps import Principal, require_roles, verify_origin
 from app.db.session import get_db
 from app.models.account import Account
 from app.models.book import Book
 from app.models.librarian import Librarian
 from app.models.student import Student
-from app.schemas.borrow import BorrowPage, StaffBorrowPage, StaffBorrowRead, StudentBorrowRead
+from app.schemas.borrow import (
+    BorrowPage, BorrowRequestIn, DeskBorrowIn, EmptyBorrowIn, RejectBorrowIn,
+    StaffBorrowPage, StaffBorrowRead, StudentBorrowRead,
+)
+from app.services import borrows as borrowing
+from app.services.sessions import require_csrf
 
 
 router = APIRouter(prefix="/borrows", tags=["borrows"])
@@ -168,3 +173,72 @@ def get_borrow(
     if row is None:
         raise HTTPException(404, "Borrow not found")
     return _serialize(row, staff=staff)
+
+
+def _written(db: Session, borrow_id: int, *, staff: bool):
+    rows = func.public.get_borrow(borrow_id).table_valued(*BORROW_COLUMNS).alias("borrows")
+    row = db.execute(_borrow_query(rows)).mappings().one()
+    return _serialize(row, staff=staff)
+
+
+@router.post("/requests", response_model=StudentBorrowRead, status_code=201)
+def request_borrow(
+    data: BorrowRequestIn, principal: Principal = Depends(student_reader),
+    _: None = Depends(require_csrf), origin: None = Depends(verify_origin),
+    db: Session = Depends(get_db),
+) -> StudentBorrowRead:
+    return _written(db, borrowing.request(db, principal.profile.student_id, data.book_id),
+                    staff=False)
+
+
+@router.post("/{borrow_id}/cancel", response_model=StudentBorrowRead)
+def cancel_borrow(
+    data: EmptyBorrowIn | None = None, borrow_id: int = Path(ge=1),
+    principal: Principal = Depends(student_reader),
+    _: None = Depends(require_csrf), origin: None = Depends(verify_origin),
+    db: Session = Depends(get_db),
+) -> StudentBorrowRead:
+    return _written(db, borrowing.cancel(db, borrow_id, principal.profile.student_id),
+                    staff=False)
+
+
+@router.post("/{borrow_id}/approve", response_model=StaffBorrowRead)
+def approve_borrow(
+    data: EmptyBorrowIn | None = None, borrow_id: int = Path(ge=1),
+    principal: Principal = Depends(staff_reader),
+    _: None = Depends(require_csrf), origin: None = Depends(verify_origin),
+    db: Session = Depends(get_db),
+) -> StaffBorrowRead:
+    return _written(db, borrowing.approve(db, borrow_id, principal.profile.librarian_id),
+                    staff=True)
+
+
+@router.post("/{borrow_id}/reject", response_model=StaffBorrowRead)
+def reject_borrow(
+    data: RejectBorrowIn, borrow_id: int = Path(ge=1),
+    principal: Principal = Depends(staff_reader),
+    _: None = Depends(require_csrf), origin: None = Depends(verify_origin),
+    db: Session = Depends(get_db),
+) -> StaffBorrowRead:
+    return _written(db, borrowing.reject(db, borrow_id, principal.profile.librarian_id,
+                                         data.reason), staff=True)
+
+
+@router.post("/desk", response_model=StaffBorrowRead, status_code=201)
+def desk_borrow(
+    data: DeskBorrowIn, principal: Principal = Depends(staff_reader),
+    _: None = Depends(require_csrf), origin: None = Depends(verify_origin),
+    db: Session = Depends(get_db),
+) -> StaffBorrowRead:
+    return _written(db, borrowing.desk(db, data.student_id, data.book_id,
+                                       principal.profile.librarian_id), staff=True)
+
+
+@router.post("/{borrow_id}/return", response_model=StaffBorrowRead)
+def return_borrow(
+    data: EmptyBorrowIn | None = None, borrow_id: int = Path(ge=1),
+    principal: Principal = Depends(staff_reader),
+    _: None = Depends(require_csrf), origin: None = Depends(verify_origin),
+    db: Session = Depends(get_db),
+) -> StaffBorrowRead:
+    return _written(db, borrowing.return_loan(db, borrow_id), staff=True)

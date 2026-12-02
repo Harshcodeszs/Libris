@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class BorrowBook(BaseModel):
@@ -68,3 +68,28 @@ class StaffBorrowPage(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class BorrowRequestIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    book_id: int = Field(ge=1)
+
+
+class DeskBorrowIn(BorrowRequestIn):
+    student_id: int = Field(ge=1)
+
+
+class RejectBorrowIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str | None = Field(default=None, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def nonblank_reason(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("Reason cannot be blank")
+        return value.strip() if value is not None else None
+
+
+class EmptyBorrowIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
