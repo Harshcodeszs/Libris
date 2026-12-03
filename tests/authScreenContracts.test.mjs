@@ -30,10 +30,11 @@ test('profile has no active browser-only edit or local reset action after backen
   assert.match(source, /Profile editing is unavailable/)
 })
 
-test('signed-in domain screens disclose their browser-only data source', async () => {
+test('signed-in shell distinguishes integrated books from still gated domain screens', async () => {
   const source = await readFile('src/components/layout/AppShell.jsx', 'utf8')
-  assert.match(source, /browser-local data/i)
-  assert.match(source, /not connected to your backend account/i)
+  assert.match(source, /book catalog records use the backend/i)
+  assert.match(source, /Borrowing, fines, and other.*\s+library screens remain paused/i)
+  assert.doesNotMatch(source, /Library records are browser-local data/)
 })
 
 test('registration delivery failure keeps the email so resend is available instead of retrying into 409', async () => {

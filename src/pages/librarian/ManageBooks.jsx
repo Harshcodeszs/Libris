@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   BookPlus,
   Library,
@@ -8,9 +8,8 @@ import {
   Trash2,
 } from 'lucide-react'
 import { useToast } from '../../context/ToastContext'
-import { createBookRecord, deleteBookRecord, readBooks, updateBookRecord } from '../../lib/bookOperations'
+import { createBook, deleteBook, listBooks, updateBook } from '../../lib/bookRequests'
 import { BOOK_STATUS, BOOK_STATUSES, CATEGORIES } from '../../lib/constants'
-import { formatDate, fullName } from '../../lib/format'
 import PageHeader from '../../components/ui/PageHeader'
 import Button from '../../components/ui/Button'
 import Badge, { statusTone } from '../../components/ui/Badge'
@@ -26,36 +25,79 @@ const emptyForm = { title: '', author: '', category: CATEGORIES[0], status: BOOK
 
 export default function ManageBooks() {
   const { notify } = useToast()
-  const [bookView, setBookView] = useState(readBooks)
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('all')
   const [status, setStatus] = useState('all')
+  const [page, setPage] = useState({ key: '', items: [], total: 0, counts: { total: 0, available: 0, borrowed: 0, offShelf: 0 } })
+  const [loading, setLoading] = useState(true)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const [retry, setRetry] = useState(0)
+  const generation = useRef(0)
+  const pageBusy = useRef(false)
+  const busy = useRef(false)
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState(null)
   const [form, setForm] = useState(emptyForm)
   const [formError, setFormError] = useState('')
   const [saving, setSaving] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState(null)
-  const { books, activeByBook, studentById } = bookView
+  const [deleting, setDeleting] = useState(false)
+  const key = JSON.stringify([query.trim().slice(0, 100), category, status])
+  const current = page.key === key ? page : { key, items: [], total: 0, counts: { total: 0, available: 0, borrowed: 0, offShelf: 0 } }
+  const { counts } = current
+  const filtered = current.items
+  const showLoading = loading || page.key !== key
 
-  // Read operation
-  const handleReadBooks = () => {
-    setBookView(readBooks())
+  useEffect(() => {
+    const controller = new AbortController()
+    const request = ++generation.current
+    setLoading(true)
+    setLoadingMore(false)
+    pageBusy.current = false
+    setLoadError('')
+    Promise.all([
+      listBooks({ q: query.trim().slice(0, 100), category, status, limit: 20, offset: 0, signal: controller.signal }),
+      listBooks({ limit: 1, offset: 0, signal: controller.signal }),
+      ...BOOK_STATUSES.map((item) => listBooks({ status: item, limit: 1, offset: 0, signal: controller.signal })),
+    ]).then(([books, all, available, borrowed, lost, damaged]) => {
+      if (generation.current === request) {
+        setPage({
+          key, items: books.items, total: books.total,
+          counts: { total: all.total, available: available.total, borrowed: borrowed.total, offShelf: lost.total + damaged.total },
+        })
+        setLoading(false)
+      }
+    }).catch((failure) => {
+      if (generation.current === request && failure.name !== 'AbortError') {
+        setLoadError(failure.message)
+        setLoading(false)
+      }
+    })
+    return () => { controller.abort(); generation.current += 1 }
+  }, [key, retry])
+
+  const loadMore = async () => {
+    if (pageBusy.current || showLoading || filtered.length >= current.total) return
+    pageBusy.current = true
+    const request = generation.current
+    setLoadingMore(true)
+    try {
+      const next = await listBooks({ q: query.trim().slice(0, 100), category, status, limit: 20, offset: filtered.length })
+      if (generation.current === request) {
+        setPage((previous) => previous.key === key
+          ? { ...previous, items: [...previous.items, ...next.items], total: next.total }
+          : previous)
+      }
+    } catch (failure) {
+      if (generation.current === request) setLoadError(failure.message)
+    } finally {
+      if (generation.current === request) {
+        pageBusy.current = false
+        setLoadingMore(false)
+      }
+    }
   }
-
-  const counts = {
-    total: books.length,
-    available: books.filter((book) => book.status === BOOK_STATUS.AVAILABLE).length,
-    borrowed: books.filter((book) => book.status === BOOK_STATUS.BORROWED).length,
-    offShelf: books.filter((book) => ['Lost', 'Damaged'].includes(book.status)).length,
-  }
-
-  const filtered = books.filter((book) => {
-    const matchesQuery = `${book.title} ${book.author}`.toLowerCase().includes(query.trim().toLowerCase())
-    const matchesCategory = category === 'all' || book.category === category
-    const matchesStatus = status === 'all' || book.status === status
-    return matchesQuery && matchesCategory && matchesStatus
-  })
 
   const hasFilters = query.trim() || category !== 'all' || status !== 'all'
 
@@ -84,50 +126,62 @@ export default function ManageBooks() {
     setEditing(null)
     setFormError('')
   }
-  const saveBook = (operation, message) => {
+  const saveBook = async (operation, message) => {
+    if (busy.current) return
+    busy.current = true
     setFormError('')
     setSaving(true)
     try {
-      operation()
+      await operation()
       notify(message, 'success')
       setModalOpen(false)
       setEditing(null)
-      handleReadBooks()
+      setRetry((value) => value + 1)
     } catch (error) {
       setFormError(error.message)
     } finally {
+      busy.current = false
       setSaving(false)
     }
   }
 
   // Create operation
   const handleCreateBook = () => {
-    saveBook(() => createBookRecord(form), `“${form.title}” added to the catalog.`)
+    saveBook(() => createBook(form), `“${form.title}” added to the catalog.`)
   }
 
   // Update operation
   const handleUpdateBook = () => {
     if (!editing) return
-    saveBook(() => updateBookRecord(editing.book_id, form), `“${form.title}” updated.`)
+    saveBook(() => updateBook(editing.book_id, form), `“${form.title}” updated.`)
   }
 
   const handleSubmit = (event) => {
     event.preventDefault()
+    if (busy.current) return
+    if (!form.title.trim() || !form.author.trim() || !form.category.trim()) {
+      setFormError('Title, author, and category are required.')
+      return
+    }
     if (editing) handleUpdateBook()
     else handleCreateBook()
   }
 
   // Delete operation
-  const handleDeleteBook = () => {
-    if (!deleteTarget) return
+  const handleDeleteBook = async () => {
+    if (!deleteTarget || busy.current) return
+    busy.current = true
+    setDeleting(true)
     try {
-      deleteBookRecord(deleteTarget.book_id)
+      await deleteBook(deleteTarget.book_id)
       notify(`“${deleteTarget.title}” removed from the catalog.`, 'success')
       setDeleteTarget(null)
-      handleReadBooks()
+      setRetry((value) => value + 1)
     } catch (error) {
       notify(error.message, 'error')
-      setDeleteTarget(null)
+    } finally {
+      busy.current = false
+      setDeleting(false)
     }
   }
 
@@ -141,7 +195,7 @@ export default function ManageBooks() {
       <PageHeader
         eyebrow="Catalog"
         title="Manage Books"
-        description="Each row is one physical copy. Copies on loan cannot be deleted or marked unavailable until they are returned."
+        description="Each row is one physical copy. Copies with pending requests or active loans cannot be removed; on-loan status cannot be changed."
         actions={
           <Button onClick={openCreate}>
             <BookPlus size={16} />
@@ -214,11 +268,18 @@ export default function ManageBooks() {
         </div>
         <p className="mt-3 text-xs text-ink-faint" aria-live="polite">
           Showing <span className="font-semibold text-ink-soft">{filtered.length}</span> of{' '}
-          {books.length} copies.
+          {current.total} copies.
         </p>
       </div>
 
-      {filtered.length ? (
+      {showLoading ? (
+        <p role="status" className="card p-5 text-sm text-ink-muted">Loading books…</p>
+      ) : loadError && !filtered.length ? (
+        <div role="alert" className="card p-5 text-sm text-red-700">
+          Could not load books. {loadError}{' '}
+          <Button variant="secondary" size="sm" onClick={() => setRetry((value) => value + 1)}>Try again</Button>
+        </div>
+      ) : filtered.length ? (
         <>
           <div className="table-wrap hidden md:block">
             <table className="table-base">
@@ -227,7 +288,7 @@ export default function ManageBooks() {
                   <th scope="col">Book</th>
                   <th scope="col">Category</th>
                   <th scope="col">Status</th>
-                  <th scope="col">Current loan</th>
+                  <th scope="col">Copy status</th>
                   <th scope="col" className="text-right">
                     Actions
                   </th>
@@ -235,8 +296,6 @@ export default function ManageBooks() {
               </thead>
               <tbody>
                 {filtered.map((book) => {
-                  const active = activeByBook.get(book.book_id)
-                  const borrower = active ? studentById.get(active.student_id) : null
                   return (
                     <tr key={book.book_id}>
                       <td>
@@ -258,17 +317,8 @@ export default function ManageBooks() {
                       <td>
                         <Badge tone={statusTone(book.status)}>{book.status}</Badge>
                       </td>
-                      <td className="text-xs">
-                        {active ? (
-                          <div>
-                            <p className="font-medium text-ink-soft">
-                              {borrower ? fullName(borrower) : 'Former student'}
-                            </p>
-                            <p className="text-ink-faint">Due {formatDate(active.due_date)}</p>
-                          </div>
-                        ) : (
-                          <span className="text-ink-faint">—</span>
-                        )}
+                      <td className="text-xs text-ink-muted">
+                        {book.status === BOOK_STATUS.BORROWED ? 'On loan' : book.status === BOOK_STATUS.AVAILABLE ? 'On shelf' : 'Off shelf'}
                       </td>
                       <td>
                         <div className="flex items-center justify-end gap-1">
@@ -301,7 +351,6 @@ export default function ManageBooks() {
 
           <ul className="space-y-3 md:hidden">
             {filtered.map((book) => {
-              const active = activeByBook.get(book.book_id)
               return (
                 <li key={book.book_id} className="card flex gap-3 p-3.5">
                   <BookCover book={book} className="h-24 w-[68px]" />
@@ -314,11 +363,9 @@ export default function ManageBooks() {
                       <Badge tone={statusTone(book.status)}>{book.status}</Badge>
                     </div>
                     <p className="mt-1 text-[11px] text-ink-faint">{book.category}</p>
-                    {active ? (
-                      <p className="mt-1 text-[11px] text-brass-700">
-                        On loan · due {formatDate(active.due_date, 'MMM d')}
-                      </p>
-                    ) : null}
+                    <p className="mt-1 text-[11px] text-ink-muted">
+                      Copy status: {book.status === BOOK_STATUS.BORROWED ? 'On loan' : book.status === BOOK_STATUS.AVAILABLE ? 'On shelf' : 'Off shelf'}
+                    </p>
                     <div className="mt-2 flex gap-1">
                       <Button size="sm" variant="secondary" onClick={() => openEdit(book)}>
                         <Pencil size={13} />
@@ -367,6 +414,16 @@ export default function ManageBooks() {
           />
         </div>
       )}
+      {!showLoading && !loadError && filtered.length < current.total ? (
+        <div className="flex justify-center">
+          <Button variant="secondary" onClick={loadMore} loading={loadingMore} disabled={loadingMore}>Load more</Button>
+        </div>
+      ) : null}
+      {loadError && filtered.length ? (
+        <p role="alert" className="text-sm text-red-700">Could not load more books. {loadError}{' '}
+          <Button variant="secondary" size="sm" onClick={() => { setLoadError(''); loadMore() }}>Try again</Button>
+        </p>
+      ) : null}
 
       <Modal
         open={modalOpen}
@@ -382,7 +439,7 @@ export default function ManageBooks() {
             <Button variant="secondary" onClick={closeModal} disabled={saving}>
               Cancel
             </Button>
-            <Button onClick={handleSubmit} loading={saving}>
+            <Button onClick={handleSubmit} loading={saving} disabled={saving}>
               {editing ? 'Save changes' : 'Add to catalog'}
             </Button>
           </>
@@ -446,10 +503,11 @@ export default function ManageBooks() {
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        onClose={() => setDeleteTarget(null)}
+        onClose={() => { if (!busy.current) setDeleteTarget(null) }}
         onConfirm={handleDeleteBook}
+        loading={deleting}
         title={deleteTarget ? `Delete “${deleteTarget.title}”?` : 'Delete this book?'}
-        description="The copy disappears from the catalog. Past borrow records are kept for reporting. Copies currently on loan cannot be deleted."
+        description="The copy disappears from the catalog. Past borrow records are kept for reporting. Resolve pending requests or active loans before deleting."
         confirmLabel="Delete book"
         tone="danger"
       />

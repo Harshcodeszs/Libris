@@ -8,6 +8,20 @@ coverage/
 .env.*
 !.env.example
 
+# Local secrets and database exports
+*.dpapi
+*.pem
+*.key
+*.p12
+*.pfx
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.backup
+*.bak
+*.sql.gz
+
 __pycache__/
 *.py[cod]
 .pytest_cache/

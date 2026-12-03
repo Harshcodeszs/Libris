@@ -1,78 +1,58 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
   ArrowLeft,
-  BookCheck,
   BookOpen,
   CalendarDays,
-  Clock,
   Copy,
   Library,
-  TriangleAlert,
 } from 'lucide-react'
-import { useAuth } from '../../context/AuthContext'
-import { useToast } from '../../context/ToastContext'
-import { getBook, getDB } from '../../lib/db'
-import {
-  canBorrow,
-  isOverdue,
-} from '../../lib/rules'
-import { readStudentBorrowState, requestBorrowRecord } from '../../lib/borrowOperations'
+import { getBook, listBooks } from '../../lib/bookRequests'
 import { BOOK_STATUS } from '../../lib/constants'
-import { daysFromToday, formatDate, peso } from '../../lib/format'
+import { peso } from '../../lib/format'
 import Button from '../../components/ui/Button'
 import Badge, { statusTone } from '../../components/ui/Badge'
-import ConfirmDialog from '../../components/ui/ConfirmDialog'
 import BookCover from '../../components/books/BookCover'
 
 export default function BookDetail() {
   const { id } = useParams()
-  const { user } = useAuth()
-  const { notify } = useToast()
-  const [tick, setTick] = useState(0)
-  const [confirming, setConfirming] = useState(false)
-  const [borrowing, setBorrowing] = useState(false)
-  const [result, setResult] = useState(null)
+  const [book, setBook] = useState(null)
+  const [related, setRelated] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [retry, setRetry] = useState(0)
 
-  // Read Borrow state, book, current loan, pending request, eligibility, related books
-  const { student, active, pending: pendingRequests } = readStudentBorrowState(user.id)
-  const book = getBook(Number(id))
-  const currentLoan = book ? active.find((borrow) => borrow.book_id === book.book_id) : null
-  const pending = book
-    ? pendingRequests.find((borrow) => borrow.book_id === book.book_id) || null
-    : null
-  const pendingCount = pendingRequests.length
-  const eligibility = book ? canBorrow(user.id, book.book_id) : { ok: false, reason: '' }
+  useEffect(() => {
+    const controller = new AbortController()
+    setBook(null)
+    setRelated([])
+    setLoading(true)
+    setError('')
+    Promise.resolve().then(() => getBook(id, { signal: controller.signal })).then((item) => {
+      if (controller.signal.aborted) return
+      setBook(item)
+      setLoading(false)
+      return listBooks({
+        category: item.category, status: BOOK_STATUS.AVAILABLE, limit: 4, offset: 0,
+        signal: controller.signal,
+      }).then((page) => {
+        if (controller.signal.aborted) return
+        setRelated(page.items.filter((entry) => entry.book_id !== item.book_id).slice(0, 3))
+      }).catch(() => { /* Related suggestions are optional; the copy remains available. */ })
+    }).catch((failure) => {
+      if (!controller.signal.aborted) {
+        setError(failure.status === 404 || failure instanceof TypeError ? 'not-found' : failure.message)
+        setLoading(false)
+      }
+    })
+    return () => controller.abort()
+  }, [id, retry])
 
-  const related = useMemo(() => {
-    if (!book) return []
-    return getDB()
-      .books.filter(
-        (item) =>
-          item.book_id !== book.book_id &&
-          item.category === book.category &&
-          item.status === BOOK_STATUS.AVAILABLE,
-      )
-      .slice(0, 3)
-  }, [book, tick])
-  // CREATE - Issue Book (Direct Loan)
-  const handleRequestBorrow = () => {
-    if (!book) return
-    setBorrowing(true)
-    try {
-      const request = requestBorrowRecord({ studentId: user.id, bookId: book.book_id })
-      setResult(request)
-      setConfirming(false)
-      setTick((value) => value + 1)
-      notify('Request sent. A librarian will review it shortly.', 'success')
-    } catch (error) {
-      notify(error.message, 'error')
-    } finally {
-      setBorrowing(false)
-    }
+  if (loading || (book && book.book_id !== Number(id))) {
+    return <p role="status" className="card p-5 text-sm text-ink-muted">Loading book…</p>
   }
 
-  if (!book) {
+  if (error === 'not-found') {
     return (
       <div className="mx-auto max-w-xl">
         <div className="card p-8 text-center">
@@ -89,6 +69,13 @@ export default function BookDetail() {
         </div>
       </div>
     )
+  }
+
+  if (error) {
+    return <div role="alert" className="card p-6 text-sm text-red-700">
+      Could not load this book. {error}{' '}
+      <Button variant="secondary" size="sm" onClick={() => setRetry((value) => value + 1)}>Try again</Button>
+    </div>
   }
 
   return (
@@ -128,81 +115,9 @@ export default function BookDetail() {
             </h1>
             <p className="mt-1.5 text-base text-ink-muted">by {book.author}</p>
 
-            {result ? (
-              <div className="mt-5 flex items-start gap-3 rounded-xl border border-brass-200 bg-brass-50 p-4">
-                <Clock
-                  size={20}
-                  className="mt-0.5 shrink-0 text-brass-700"
-                  aria-hidden="true"
-                />
-                <div>
-                  <p className="text-sm font-semibold text-brass-900">Request submitted</p>
-                  <p className="mt-0.5 text-xs leading-relaxed text-brass-800/80">
-                    The desk will review your request. The 14-day loan starts only after approval,
-                    and you can track it under My loans.
-                  </p>
-                  <div className="mt-2.5 flex flex-wrap gap-2">
-                    <Button as={Link} to="/loans" size="sm" variant="secondary">
-                      Track my requests
-                    </Button>
-                    <Button as={Link} to="/catalog" size="sm" variant="ghost">
-                      Keep browsing
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            ) : pending ? (
-              <div className="mt-5 flex items-start gap-3 rounded-xl border border-brass-200 bg-brass-50 p-4">
-                <Clock size={19} className="mt-0.5 shrink-0 text-brass-700" aria-hidden="true" />
-                <div>
-                  <p className="text-sm font-semibold text-brass-900">Request pending</p>
-                  <p className="mt-0.5 text-xs leading-relaxed text-brass-800/80">
-                    Sent {formatDate(pending.borrow_date)}. A librarian still needs to approve this
-                    copy before it is marked borrowed.
-                  </p>
-                  <Button
-                    as={Link}
-                    to="/loans"
-                    size="sm"
-                    variant="secondary"
-                    className="mt-2.5"
-                  >
-                    Track my requests
-                  </Button>
-                </div>
-              </div>
-            ) : currentLoan ? (
-              <div className="mt-5 flex items-start gap-3 rounded-xl border border-brass-200 bg-brass-50 p-4">
-                <Clock size={19} className="mt-0.5 shrink-0 text-brass-700" aria-hidden="true" />
-                <div>
-                  <p className="text-sm font-semibold text-brass-900">
-                    You already have this copy
-                  </p>
-                  <p className="mt-0.5 text-xs leading-relaxed text-brass-800/80">
-                    Borrowed {formatDate(currentLoan.borrow_date)} · due{' '}
-                    {formatDate(currentLoan.due_date)}
-                    {isOverdue(currentLoan)
-                      ? ` · overdue by ${Math.abs(daysFromToday(currentLoan.due_date))} days`
-                      : ''}
-                    .
-                  </p>
-                  <Button
-                    as={Link}
-                    to="/loans"
-                    size="sm"
-                    variant="secondary"
-                    className="mt-2.5"
-                  >
-                    Open my loans
-                  </Button>
-                </div>
-              </div>
-            ) : !eligibility.ok && book.status === BOOK_STATUS.AVAILABLE && !pending ? (
-              <div className="mt-5 flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-3.5 text-sm text-red-700">
-                <TriangleAlert size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
-                {eligibility.reason}
-              </div>
-            ) : null}
+            <p className="mt-5 text-sm text-ink-muted">
+              Borrowing requests are not available yet. You can browse copies now; requests will open in Phase 6.
+            </p>
 
             <dl className="mt-6 grid grid-cols-2 gap-4 border-t border-cream-200 pt-5 sm:grid-cols-4">
               <div>
@@ -232,22 +147,9 @@ export default function BookDetail() {
             </dl>
 
             <div className="mt-5 flex flex-col gap-2 sm:flex-row">
-              <Button
-                onClick={() => setConfirming(true)}
-                disabled={
-                  !eligibility.ok || Boolean(result) || Boolean(currentLoan) || Boolean(pending)
-                }
-                size="lg"
-                className="sm:min-w-[170px]"
-              >
-                <BookCheck size={17} />
-                {pending
-                  ? 'Request pending'
-                  : book.status !== BOOK_STATUS.AVAILABLE
-                    ? 'Not available'
-                    : eligibility.ok
-                      ? 'Request this book'
-                      : 'Request blocked'}
+              <Button disabled size="lg" className="sm:min-w-[170px]">
+                <BookOpen size={17} />
+                {book.status === BOOK_STATUS.AVAILABLE ? 'Borrowing coming soon' : 'Not available'}
               </Button>
               <Button as={Link} to="/catalog" variant="secondary" size="lg">
                 <Library size={17} />
@@ -255,9 +157,6 @@ export default function BookDetail() {
               </Button>
             </div>
 
-            {!eligibility.ok && book.status === BOOK_STATUS.AVAILABLE && !pending ? (
-              <p className="mt-2 text-xs text-ink-faint">{eligibility.reason}</p>
-            ) : null}
           </div>
         </div>
 
@@ -307,20 +206,6 @@ export default function BookDetail() {
         </section>
       ) : null}
 
-      <ConfirmDialog
-        open={confirming}
-        onClose={() => setConfirming(false)}
-        onConfirm={handleRequestBorrow}
-        loading={borrowing}
-        tone="primary"
-        title={`Request “${book.title}”?`}
-        description={`This sends a borrow request to the library desk. You have ${active.length} of ${
-          student?.max_loan || 5
-        } active loans and ${pendingCount} pending ${
-          pendingCount === 1 ? 'request' : 'requests'
-        }. The 14-day loan starts only after approval.`}
-        confirmLabel="Send request"
-      />
     </div>
   )
 }

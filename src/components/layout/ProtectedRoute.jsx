@@ -1,7 +1,7 @@
 import { Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
 
-export default function ProtectedRoute({ roles, step, children }) {
+export default function ProtectedRoute({ roles, step, integrated = false, children }) {
   const { user, status, destination, mayEnterStep } = useAuth()
   const location = useLocation()
 
@@ -23,7 +23,7 @@ export default function ProtectedRoute({ roles, step, children }) {
   if (roles && !roles.includes(user.role)) {
     return <Navigate to="/403" replace />
   }
-  if (roles) {
+  if (roles && !integrated) {
     return (
       <section className="card mx-auto max-w-xl p-6 sm:p-8" aria-labelledby="domain-integration-title">
         <h1 id="domain-integration-title" className="font-display text-2xl font-semibold text-ink">

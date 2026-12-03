@@ -40,6 +40,21 @@ test('a full backend identity cannot render browser-local domain records even if
   assert.doesNotMatch(html, /private loans/)
 })
 
+test('only an explicitly integrated book route bypasses the domain gate for its authorized role', async () => {
+  const { AuthContext } = await vite.ssrLoadModule('/src/context/AuthContext.jsx')
+  const { default: ProtectedRoute } = await vite.ssrLoadModule('/src/components/layout/ProtectedRoute.jsx')
+  function render(role, integrated) {
+    return renderToStaticMarkup(createElement(MemoryRouter, null,
+      createElement(AuthContext.Provider, {
+        value: { status: 'full', user: { id: 7, role }, destination: '/student' },
+      }, createElement(ProtectedRoute, { roles: ['student'], integrated },
+        createElement('p', null, 'Backend catalog')))))
+  }
+  assert.match(render('student', true), /Backend catalog/)
+  assert.doesNotMatch(render('student', false), /Backend catalog/)
+  assert.doesNotMatch(render('librarian', true), /Backend catalog/)
+})
+
 test('unscoped /loans and /fines do not bypass the domain gate', async () => {
   const { AuthContext } = await vite.ssrLoadModule('/src/context/AuthContext.jsx')
   const { default: App } = await vite.ssrLoadModule('/src/App.jsx')

@@ -97,7 +97,7 @@ export default function App() {
           <Route
             path="/catalog"
             element={
-              <ProtectedRoute roles={[ROLE.STUDENT]}>
+              <ProtectedRoute roles={[ROLE.STUDENT]} integrated>
                 <Catalog />
               </ProtectedRoute>
             }
@@ -105,7 +105,7 @@ export default function App() {
           <Route
             path="/catalog/:id"
             element={
-              <ProtectedRoute roles={[ROLE.STUDENT]}>
+              <ProtectedRoute roles={[ROLE.STUDENT]} integrated>
                 <BookDetail />
               </ProtectedRoute>
             }
@@ -147,7 +147,7 @@ export default function App() {
           <Route
             path="/books"
             element={
-              <ProtectedRoute roles={[ROLE.LIBRARIAN, ROLE.SUPER]}>
+              <ProtectedRoute roles={[ROLE.LIBRARIAN, ROLE.SUPER]} integrated>
                 <ManageBooks />
               </ProtectedRoute>
             }

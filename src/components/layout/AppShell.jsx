@@ -216,8 +216,8 @@ export default function AppShell() {
           <div className="mx-auto w-full max-w-7xl animate-fade-in">
             {logoutError && <p role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{logoutError}</p>}
             <p role="note" className="mb-5 rounded-xl border border-brass-200 bg-brass-50 px-4 py-3 text-sm text-brass-900">
-              Sign-in and your profile use the backend. Library records are browser-local data,
-              not connected to your backend account. Domain screens are paused until they can be safely integrated.
+              Sign-in and book catalog records use the backend. Borrowing, fines, and other
+              library screens remain paused until they are safely connected.
             </p>
             <Outlet />
           </div>
