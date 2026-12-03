@@ -2,7 +2,7 @@ $kind: collection
 description: "Local-only manual testing. Select a private Postman environment with activeSlot=A or B. Session cookies are captured into that environment, never into the collection or Postman's shared cookie jar. Do not share or export an environment containing credentials, codes, or sessions. Do not run the Student requests until approved. The MFA enrollment response contains a secret setup URI: keep it private."
 variables:
   baseUrl: http://127.0.0.1:8000
-  origin: http://127.0.0.1:8000
+  origin: http://localhost:5173
 scripts:
   - type: http:beforeRequest
     code: |-

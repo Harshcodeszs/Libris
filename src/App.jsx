@@ -155,7 +155,7 @@ export default function App() {
           <Route
             path="/students"
             element={
-              <ProtectedRoute roles={[ROLE.LIBRARIAN, ROLE.SUPER]}>
+              <ProtectedRoute roles={[ROLE.LIBRARIAN, ROLE.SUPER]} integrated>
                 <ManageStudents />
               </ProtectedRoute>
             }
