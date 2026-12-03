@@ -81,11 +81,35 @@ def test_staff_gets_empty_directory(client):
 
 @pytest.mark.parametrize("query", [
     "status=missing", "limit=0", "limit=101", "offset=-1",
-    "q=" + "a" * 101, "student_id=abc",
+    "q=" + "a" * 101, "student_id=abc", "book_id=abc", "book_id=0",
 ])
 def test_list_rejects_invalid_queries(client, query):
     app.dependency_overrides[current_principal] = lambda: sign_in_as("Librarian")
     assert client.get(f"/borrows?{query}").status_code == 422
+
+
+def test_staff_exact_book_filter_is_applied_to_count_and_rows(client):
+    class RecordingDatabase:
+        def __init__(self):
+            self.statements = []
+
+        def scalar(self, statement):
+            self.statements.append(statement)
+            return 0
+
+        def execute(self, statement):
+            self.statements.append(statement)
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: []))
+
+    database = RecordingDatabase()
+    app.dependency_overrides[get_db] = lambda: database
+    app.dependency_overrides[current_principal] = lambda: sign_in_as("Librarian")
+    assert client.get("/borrows?book_id=12").status_code == 200
+    assert len(database.statements) == 2
+    for statement in database.statements:
+        compiled = statement.compile()
+        assert "book_id" in str(compiled)
+        assert 12 in compiled.params.values()
 
 
 @pytest.mark.parametrize("query", ["status=missing", "limit=0", "offset=-1"])

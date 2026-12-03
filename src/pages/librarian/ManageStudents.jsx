@@ -9,6 +9,8 @@ import {
   Wallet,
 } from 'lucide-react'
 import { getStaffStudent, listStudents } from '../../lib/studentRequests'
+import { listStaffBorrows } from '../../lib/borrowRequests'
+import { formatManilaDate } from '../../lib/borrowDates'
 import { fullName, peso } from '../../lib/format'
 import PageHeader from '../../components/ui/PageHeader'
 import SearchInput from '../../components/ui/SearchInput'
@@ -38,6 +40,12 @@ export default function ManageStudents() {
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
   const [detailState, setDetailState] = useState(null)
+  const [borrowPage, setBorrowPage] = useState(null)
+  const [borrowError, setBorrowError] = useState('')
+  const [borrowLoading, setBorrowLoading] = useState(false)
+  const [borrowMore, setBorrowMore] = useState(false)
+  const borrowGeneration = useRef(0)
+  const borrowController = useRef(null)
   const generation = useRef(0)
   const moreController = useRef(null)
   const detailGeneration = useRef(0)
@@ -77,6 +85,43 @@ export default function ManageStudents() {
     return () => { detailGeneration.current++; controller.abort() }
   }, [selected])
 
+  useEffect(() => {
+    if (!selected) return undefined
+    const request = ++borrowGeneration.current
+    const controller = new AbortController()
+    setBorrowPage(null)
+    setBorrowError('')
+    setBorrowLoading(true)
+    listStaffBorrows({ studentId: selected.student_id, signal: controller.signal }).then((result) => {
+      if (borrowGeneration.current === request) setBorrowPage({ ...result, studentId: selected.student_id })
+    }).catch((failure) => {
+      if (borrowGeneration.current === request && failure.name !== 'AbortError') setBorrowError(failure.message)
+    }).finally(() => { if (borrowGeneration.current === request) setBorrowLoading(false) })
+    return () => { borrowGeneration.current++; controller.abort(); borrowController.current?.abort() }
+  }, [selected])
+
+  async function loadStudentBorrows() {
+    if (!selected || borrowController.current || !borrowPage || borrowPage.items.length >= borrowPage.total) return
+    const request = borrowGeneration.current
+    const controller = new AbortController()
+    borrowController.current = controller
+    setBorrowMore(true)
+    setBorrowError('')
+    try {
+      const next = await listStaffBorrows({ studentId: selected.student_id,
+        offset: borrowPage.items.length, signal: controller.signal })
+      if (borrowGeneration.current === request && !controller.signal.aborted) {
+        setBorrowPage((previous) => previous?.studentId === selected.student_id
+          ? { ...next, studentId: selected.student_id, items: [...previous.items, ...next.items] } : previous)
+      }
+    } catch (failure) {
+      if (borrowGeneration.current === request && failure.name !== 'AbortError') setBorrowError(failure.message)
+    } finally {
+      if (borrowController.current === controller) borrowController.current = null
+      if (borrowGeneration.current === request) setBorrowMore(false)
+    }
+  }
+
   function changeSearch(value) {
     if (value.trim() === search) { setQuery(value); return }
     generation.current++
@@ -115,6 +160,9 @@ export default function ManageStudents() {
     detailGeneration.current++
     setSelected(null)
     setDetailState(null)
+    borrowGeneration.current++
+    borrowController.current?.abort()
+    setBorrowPage(null)
   }
 
   const detail = detailState?.request === detailGeneration.current
@@ -352,9 +400,27 @@ export default function ManageStudents() {
                 <BookOpen size={16} className="text-forest-700" aria-hidden="true" />
                 <h3 className="text-sm font-semibold text-ink">Recent borrowing</h3>
               </div>
-              <p className="rounded-xl border border-cream-200 bg-cream-50 px-3.5 py-4 text-sm text-ink-muted">
-                Itemized borrowing history is available in a later integration.
-              </p>
+               {borrowLoading ? <p role="status" className="text-sm text-ink-muted">Loading borrowing history…</p> : null}
+               {borrowError ? <p role="alert" className="text-sm text-red-700">Could not load borrowing history: {borrowError}{' '}
+                 <Button size="sm" variant="secondary" onClick={() => setSelected({ ...selected })}>Retry</Button>
+               </p> : null}
+               {borrowPage?.studentId === selected.student_id ? (
+                 <>
+                   <p className="text-xs text-ink-faint">{borrowPage.items.length} of {borrowPage.total} borrowing records loaded.</p>
+                   {borrowPage.items.length ? <ul className="mt-2 divide-y divide-cream-200 rounded-xl border border-cream-200">
+                     {borrowPage.items.map((row) => <li key={row.borrow_id} className="px-3.5 py-3 text-sm">
+                       <span className="font-medium text-ink">{row.book.title}</span>
+                       <span className="block text-xs text-ink-muted">
+                         {row.status} · requested {formatManilaDate(row.request_date)}
+                         {row.due_date ? ` · due ${formatManilaDate(row.due_date)}` : ''}
+                       </span>
+                     </li>)}
+                   </ul> : <p className="text-sm text-ink-muted">No borrowing history yet.</p>}
+                   {borrowPage.items.length < borrowPage.total ? (
+                     <Button size="sm" variant="secondary" loading={borrowMore} onClick={loadStudentBorrows}>Load more borrowing history</Button>
+                   ) : null}
+                 </>
+               ) : null}
             </section>
 
             <section>

@@ -86,9 +86,11 @@ def _serialize(row, *, staff: bool):
     return model.model_validate(data)
 
 
-def _filtered(query, borrows, q, status, *, staff, student_id=None):
+def _filtered(query, borrows, q, status, *, staff, student_id=None, book_id=None):
     if student_id is not None:
         query = query.where(borrows.c.student_id == student_id)
+    if book_id is not None:
+        query = query.where(borrows.c.book_id == book_id)
     if status is not None:
         query = query.where(borrows.c.status == status)
     if q and q.strip():
@@ -145,6 +147,7 @@ def list_borrows(
     q: str | None = Query(default=None, max_length=100),
     status: BorrowStatus | None = None,
     student_id: int | None = Query(default=None, ge=1),
+    book_id: int | None = Query(default=None, ge=1),
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(staff_reader),
@@ -152,7 +155,7 @@ def list_borrows(
 ) -> StaffBorrowPage:
     borrows = func.public.get_borrows().table_valued(*BORROW_COLUMNS).alias("borrows")
     filtered = _filtered(_borrow_query(borrows), borrows, q, status, staff=True,
-                         student_id=student_id)
+                         student_id=student_id, book_id=book_id)
     return _page(db, filtered, borrows, limit, offset, staff=True)
 
 

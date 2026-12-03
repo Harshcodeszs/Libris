@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
   ArrowLeft,
@@ -8,6 +8,8 @@ import {
   Library,
 } from 'lucide-react'
 import { getBook, listBooks } from '../../lib/bookRequests'
+import { requestBorrow } from '../../lib/borrowRequests'
+import { useToast } from '../../context/ToastContext'
 import { BOOK_STATUS } from '../../lib/constants'
 import { peso } from '../../lib/format'
 import Button from '../../components/ui/Button'
@@ -15,12 +17,37 @@ import Badge, { statusTone } from '../../components/ui/Badge'
 import BookCover from '../../components/books/BookCover'
 
 export default function BookDetail() {
+  const { notify } = useToast()
   const { id } = useParams()
   const [book, setBook] = useState(null)
   const [related, setRelated] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
+  const writing = useRef(false)
+  const [requesting, setRequesting] = useState(false)
+  const [requestSent, setRequestSent] = useState(false)
+  const [uncertain, setUncertain] = useState(false)
+
+  useEffect(() => { setRequestSent(false); setUncertain(false) }, [id])
+
+  async function requestCopy() {
+    if (writing.current || requestSent || uncertain || book?.status !== BOOK_STATUS.AVAILABLE) return
+    writing.current = true
+    setRequesting(true)
+    try {
+      await requestBorrow(book.book_id)
+      setRequestSent(true)
+      notify('Request sent. Track its status in Borrowing History.', 'success')
+    } catch (failure) {
+      if (failure.status === 0) setUncertain(true)
+      notify(failure.message, 'error')
+    } finally {
+      writing.current = false
+      setRequesting(false)
+      setRetry((value) => value + 1) // Refresh availability even when the outcome is uncertain.
+    }
+  }
 
   useEffect(() => {
     const controller = new AbortController()
@@ -116,7 +143,7 @@ export default function BookDetail() {
             <p className="mt-1.5 text-base text-ink-muted">by {book.author}</p>
 
             <p className="mt-5 text-sm text-ink-muted">
-              Borrowing requests are not available yet. You can browse copies now; requests will open in Phase 6.
+               Requests are reviewed by staff. The loan and its server-assigned due date begin after approval.
             </p>
 
             <dl className="mt-6 grid grid-cols-2 gap-4 border-t border-cream-200 pt-5 sm:grid-cols-4">
@@ -147,10 +174,12 @@ export default function BookDetail() {
             </dl>
 
             <div className="mt-5 flex flex-col gap-2 sm:flex-row">
-              <Button disabled size="lg" className="sm:min-w-[170px]">
-                <BookOpen size={17} />
-                {book.status === BOOK_STATUS.AVAILABLE ? 'Borrowing coming soon' : 'Not available'}
-              </Button>
+               <Button size="lg" className="sm:min-w-[170px]" onClick={requestCopy}
+                 loading={requesting} disabled={book.status !== BOOK_STATUS.AVAILABLE || requesting || requestSent || uncertain}>
+                 <BookOpen size={17} />
+                 {requestSent ? 'Request sent' : uncertain ? 'Check your requests' : book.status === BOOK_STATUS.AVAILABLE ? 'Request copy' : 'Not available'}
+               </Button>
+               {(requestSent || uncertain) ? <Button as={Link} to="/loans" variant="secondary" size="lg">View borrowing history</Button> : null}
               <Button as={Link} to="/catalog" variant="secondary" size="lg">
                 <Library size={17} />
                 Back to catalog

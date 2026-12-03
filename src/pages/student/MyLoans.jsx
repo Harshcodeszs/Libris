@@ -1,17 +1,10 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { BookMarked, BookOpen, CalendarClock, Clock, Inbox, ReceiptText } from 'lucide-react'
-import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
-import {
-  getBorrowStatus,
-  isOverdue,
-  overdueDays,
-  overdueFineEstimate,
-} from '../../lib/rules'
-import { cancelBorrowRequestRecord, readStudentLoans } from '../../lib/borrowOperations'
+import { cancelBorrow, listMyBorrows } from '../../lib/borrowRequests'
+import { formatManilaDate, studentBorrowState } from '../../lib/borrowDates'
 import { BORROW_STATUS } from '../../lib/constants'
-import { daysFromToday, formatDate, peso } from '../../lib/format'
 import PageHeader from '../../components/ui/PageHeader'
 import Tabs from '../../components/ui/Tabs'
 import Badge from '../../components/ui/Badge'
@@ -20,74 +13,99 @@ import EmptyState from '../../components/ui/EmptyState'
 import ConfirmDialog from '../../components/ui/ConfirmDialog'
 import BookCover from '../../components/books/BookCover'
 
-function stateFor(borrow) {
-  const status = getBorrowStatus(borrow)
-  if (status === BORROW_STATUS.PENDING) {
-    return { key: 'pending', label: 'Awaiting approval', tone: 'warning' }
-  }
-  if (status === BORROW_STATUS.REJECTED) {
-    return { key: 'rejected', label: 'Declined', tone: 'danger' }
-  }
-  if (status === BORROW_STATUS.CANCELLED) {
-    return { key: 'cancelled', label: 'Cancelled', tone: 'neutral' }
-  }
-  if (status === BORROW_STATUS.RETURNED || borrow.return_date) {
-    return { key: 'returned', label: 'Returned', tone: 'neutral' }
-  }
-  if (isOverdue(borrow)) return { key: 'overdue', label: 'Overdue', tone: 'danger' }
-  const days = daysFromToday(borrow.due_date)
-  if (days === 0) return { key: 'active', label: 'Due today', tone: 'warning' }
-  if (days <= 3) return { key: 'active', label: `Due in ${days}d`, tone: 'warning' }
-  return { key: 'active', label: 'On loan', tone: 'success' }
-}
-
 export default function MyLoans() {
-  const { user } = useAuth()
   const { notify } = useToast()
-  const [tick, setTick] = useState(0)
+  const [retry, setRetry] = useState(0)
+  const [page, setPage] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [moreLoading, setMoreLoading] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const [writeNotice, setWriteNotice] = useState('')
+  const generation = useRef(0)
+  const moreController = useRef(null)
+  const writing = useRef(false)
   const [tab, setTab] = useState('all')
   const [cancelTarget, setCancelTarget] = useState(null)
   const [cancelling, setCancelling] = useState(false)
 
-  // Read Loan history, counts, visible loans
-  const { loans, pending } = useMemo(() => {
-    const history = readStudentLoans(user.id)
-    return {
-      loans: history.loans.map((row) => ({ ...row, state: stateFor(row) })),
-      pending: history.pending.map((row) => ({ ...row, state: stateFor(row) })),
-    }
-  }, [user.id, tick])
+  useEffect(() => {
+    const request = ++generation.current
+    const controller = new AbortController()
+    setLoading(true)
+    setLoadError('')
+    listMyBorrows({ signal: controller.signal }).then((result) => {
+      if (generation.current === request) { setPage(result); setWriteNotice('') }
+    }).catch((failure) => {
+      if (generation.current === request && failure.name !== 'AbortError') setLoadError(failure.message)
+    }).finally(() => { if (generation.current === request) setLoading(false) })
+    return () => { generation.current++; controller.abort(); moreController.current?.abort() }
+  }, [retry])
+
+  const rows = page?.items.map((row) => ({ ...row, state: studentBorrowState(row) })) || []
+  const pending = rows.filter((row) => row.status === BORROW_STATUS.PENDING)
+  const loans = rows.filter((row) => row.status !== BORROW_STATUS.PENDING)
 
   const counts = {
     all: loans.length,
-    active: loans.filter((row) => getBorrowStatus(row) === BORROW_STATUS.ACTIVE).length,
-    overdue: loans.filter(
-      (row) => getBorrowStatus(row) === BORROW_STATUS.ACTIVE && isOverdue(row),
-    ).length,
-    returned: loans.filter((row) => getBorrowStatus(row) === BORROW_STATUS.RETURNED).length,
+    active: loans.filter((row) => row.status === BORROW_STATUS.ACTIVE).length,
+    overdue: loans.filter((row) => row.state.key === 'overdue').length,
+    returned: loans.filter((row) => row.status === BORROW_STATUS.RETURNED).length,
   }
 
   const visible = loans.filter((row) => {
-    const status = getBorrowStatus(row)
     if (tab === 'all') return true
-    if (tab === 'active') return status === BORROW_STATUS.ACTIVE
-    if (tab === 'overdue') return status === BORROW_STATUS.ACTIVE && isOverdue(row)
-    return status === BORROW_STATUS.RETURNED
+    if (tab === 'active') return row.status === BORROW_STATUS.ACTIVE
+    if (tab === 'overdue') return row.state.key === 'overdue'
+    return row.status === BORROW_STATUS.RETURNED
   })
 
-  // UPDATE - Cancel Request
-  const handleCancelRequest = () => {
-    if (!cancelTarget) return
+  function refresh() {
+    generation.current++
+    moreController.current?.abort()
+    moreController.current = null
+    setPage(null)
+    setMoreLoading(false)
+    setRetry((value) => value + 1)
+  }
+
+  async function loadMore() {
+    if (!page || moreController.current || page.items.length >= page.total) return
+    const controller = new AbortController()
+    const request = generation.current
+    moreController.current = controller
+    setMoreLoading(true)
+    try {
+      const next = await listMyBorrows({ offset: page.items.length, signal: controller.signal })
+      if (request === generation.current && !controller.signal.aborted) {
+        setPage((previous) => previous ? { ...previous, items: [...previous.items, ...next.items], total: next.total } : null)
+      }
+    } catch (failure) {
+      if (request === generation.current && failure.name !== 'AbortError') setLoadError(failure.message)
+    } finally {
+      if (moreController.current === controller) moreController.current = null
+      if (request === generation.current) setMoreLoading(false)
+    }
+  }
+
+  const handleCancelRequest = async () => {
+    if (!cancelTarget || writing.current) return
+    writing.current = true
     setCancelling(true)
     try {
-      cancelBorrowRequestRecord(cancelTarget.borrow_id, user.id)
+      await cancelBorrow(cancelTarget.borrow_id)
       notify('Borrow request cancelled.', 'info')
       setCancelTarget(null)
-      setTick((value) => value + 1)
+      setWriteNotice('Request cancelled. Refreshing history; a failed refresh can be retried without cancelling again.')
+      refresh()
     } catch (error) {
       notify(error.message, 'error')
-      setCancelTarget(null)
+      if (error.status === 0) {
+        setCancelTarget(null)
+        setWriteNotice('The cancellation outcome is uncertain. Refresh your history before taking another action.')
+        refresh()
+      }
     } finally {
+      writing.current = false
       setCancelling(false)
     }
   }
@@ -97,7 +115,7 @@ export default function MyLoans() {
       <PageHeader
         eyebrow="My loans"
         title="Borrowing History"
-        description="Track requests waiting for approval, current due dates, and every loan you have returned."
+        description="Track pending requests, current due dates, and returned, declined or cancelled history."
         actions={
           <Button as={Link} to="/catalog">
             <BookOpen size={16} />
@@ -108,10 +126,10 @@ export default function MyLoans() {
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {[
-          ['On loan', counts.active, BookMarked, 'forest'],
-          ['Pending requests', pending.length, Inbox, 'brass'],
-          ['Overdue', counts.overdue, Clock, counts.overdue ? 'red' : 'cream'],
-          ['Returned', counts.returned, CalendarClock, 'brass'],
+           ['Loaded on loan', page ? counts.active : '—', BookMarked, 'forest'],
+           ['Loaded pending requests', page ? pending.length : '—', Inbox, 'brass'],
+           ['Loaded overdue', page ? counts.overdue : '—', Clock, counts.overdue ? 'red' : 'cream'],
+           ['Loaded returned', page ? counts.returned : '—', CalendarClock, 'brass'],
         ].map(([label, value, Icon, tone]) => (
           <div key={label} className="card flex items-center gap-4 p-4">
             <span
@@ -135,6 +153,14 @@ export default function MyLoans() {
         ))}
       </div>
 
+      <p className="text-xs text-ink-faint" aria-live="polite">
+        {loading ? 'Loading borrowing history…' : `${rows.length} of ${page?.total ?? 0} borrowing records loaded.`}
+      </p>
+      {loadError ? <p role="alert" className="card p-4 text-sm text-red-700">
+        Could not load borrowing history: {loadError}{' '}
+        <Button size="sm" variant="secondary" onClick={refresh}>Retry history load</Button>
+      </p> : null}
+      {writeNotice && loadError ? <p role="status">{writeNotice}</p> : null}
       {pending.length ? (
         <section className="card overflow-hidden">
           <div className="flex items-center justify-between gap-3 border-b border-cream-200 px-5 py-4">
@@ -154,7 +180,7 @@ export default function MyLoans() {
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0">
-                      {row.book ? (
+                      {row.book && !row.book.is_deleted ? (
                         <Link
                           to={`/catalog/${row.book.book_id}`}
                           className="block truncate font-medium text-ink underline-offset-4 hover:text-forest-800 hover:underline"
@@ -162,7 +188,7 @@ export default function MyLoans() {
                           {row.book.title}
                         </Link>
                       ) : (
-                        <span className="text-ink-muted">Removed title</span>
+                        <span className="text-ink-muted">{row.book?.title || 'Removed title'} (removed)</span>
                       )}
                       <p className="truncate text-xs text-ink-faint">{row.book?.author || '—'}</p>
                     </div>
@@ -171,7 +197,7 @@ export default function MyLoans() {
 
                   <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                     <p className="text-[11px] text-ink-muted">
-                      Requested {formatDate(row.request_date || row.borrow_date)} · the 14-day loan
+                      Requested {formatManilaDate(row.request_date)} · the 14-day loan
                       starts after approval.
                     </p>
                     <Button
@@ -194,7 +220,7 @@ export default function MyLoans() {
           className="px-4 pt-1"
           value={tab}
           onChange={setTab}
-          items={[
+           items={[
             { key: 'all', label: 'All', count: counts.all },
             { key: 'active', label: 'On loan', count: counts.active },
             { key: 'overdue', label: 'Overdue', count: counts.overdue },
@@ -202,7 +228,7 @@ export default function MyLoans() {
           ]}
         />
 
-        {visible.length ? (
+         {visible.length ? (
           <>
             <div className="hidden md:block">
               <table className="table-base">
@@ -222,7 +248,7 @@ export default function MyLoans() {
                         <div className="flex items-center gap-3">
                           <BookCover book={row.book} className="h-14 w-10" />
                           <div className="min-w-0">
-                            {row.book ? (
+                            {row.book && !row.book.is_deleted ? (
                               <Link
                                 to={`/catalog/${row.book.book_id}`}
                                 className="block max-w-[22rem] truncate font-medium text-ink underline-offset-4 hover:text-forest-800 hover:underline"
@@ -230,7 +256,7 @@ export default function MyLoans() {
                                 {row.book.title}
                               </Link>
                             ) : (
-                              <span className="text-ink-muted">Removed title</span>
+                              <span className="text-ink-muted">{row.book?.title || 'Removed title'} (removed)</span>
                             )}
                             <p className="truncate text-xs text-ink-faint">
                               {row.book?.author || '—'}
@@ -239,19 +265,17 @@ export default function MyLoans() {
                         </div>
                       </td>
                       <td className="whitespace-nowrap text-xs">
-                        {row.state.key === 'rejected' ? 'Requested ' : ''}
-                        {formatDate(
-                          row.state.key === 'rejected' ? row.request_date || row.borrow_date : row.borrow_date,
-                          'MMM d, yyyy',
-                        )}
+            {row.state.key === 'rejected' || row.state.key === 'cancelled' ? 'Requested ' : ''}
+                         {formatManilaDate(row.state.key === 'rejected' || row.state.key === 'cancelled'
+                           ? row.request_date : row.borrow_date)}
                       </td>
                       <td className="whitespace-nowrap text-xs">
                         <span className={row.state.key === 'overdue' ? 'font-semibold text-red-600' : ''}>
-                          {row.state.key === 'rejected' ? '—' : formatDate(row.due_date, 'MMM d, yyyy')}
+                           {formatManilaDate(row.due_date)}
                         </span>
                         {row.return_date ? (
                           <span className="block text-[11px] text-ink-faint">
-                            Returned {formatDate(row.return_date, 'MMM d')}
+                             Returned {formatManilaDate(row.return_date)}
                           </span>
                         ) : null}
                       </td>
@@ -259,30 +283,7 @@ export default function MyLoans() {
                         <Badge tone={row.state.tone}>{row.state.label}</Badge>
                       </td>
                       <td className="whitespace-nowrap text-xs">
-                        {row.fine ? (
-                          <div>
-                            <span className="font-medium text-ink">{peso(row.fine.amount)}</span>
-                            <Badge
-                              tone={
-                                row.fine.status === 'paid'
-                                  ? 'success'
-                                  : row.fine.status === 'waived'
-                                    ? 'neutral'
-                                    : 'warning'
-                              }
-                              className="ml-1.5"
-                            >
-                              {row.fine.status}
-                            </Badge>
-                          </div>
-                        ) : row.state.key === 'overdue' ? (
-                          <span className="text-red-600">
-                            {peso(overdueFineEstimate(row))}
-                            <span className="ml-1 text-[10px] text-red-500">est.</span>
-                          </span>
-                        ) : (
-                          <span className="text-ink-faint">—</span>
-                        )}
+                         <span className="text-ink-faint">Phase 7</span>
                       </td>
                     </tr>
                   ))}
@@ -297,7 +298,7 @@ export default function MyLoans() {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        {row.book ? (
+                         {row.book && !row.book.is_deleted ? (
                           <Link
                             to={`/catalog/${row.book.book_id}`}
                             className="block truncate font-medium text-ink underline-offset-4 hover:underline"
@@ -305,7 +306,7 @@ export default function MyLoans() {
                             {row.book.title}
                           </Link>
                         ) : (
-                          <span className="text-ink-muted">Removed title</span>
+                           <span className="text-ink-muted">{row.book?.title || 'Removed title'} (removed)</span>
                         )}
                         <p className="truncate text-xs text-ink-faint">{row.book?.author || '—'}</p>
                       </div>
@@ -315,40 +316,28 @@ export default function MyLoans() {
                     <dl className="mt-2 grid grid-cols-2 gap-1 text-[11px] text-ink-muted">
                       <div>
                         <dt className="text-ink-faint">
-                          {row.state.key === 'rejected' ? 'Requested' : 'Borrowed'}
+                           {row.state.key === 'rejected' || row.state.key === 'cancelled' ? 'Requested' : 'Borrowed'}
                         </dt>
                         <dd>
-                          {formatDate(
-                            row.state.key === 'rejected' ? row.request_date || row.borrow_date : row.borrow_date,
-                            'MMM d',
-                          )}
+                           {formatManilaDate(row.state.key === 'rejected' || row.state.key === 'cancelled'
+                             ? row.request_date : row.borrow_date)}
                         </dd>
                       </div>
                       <div>
                         <dt className="text-ink-faint">Due</dt>
                         <dd className={row.state.key === 'overdue' ? 'font-semibold text-red-600' : ''}>
-                          {row.state.key === 'rejected' ? '—' : formatDate(row.due_date, 'MMM d')}
+                           {formatManilaDate(row.due_date)}
                         </dd>
                       </div>
                     </dl>
 
-                    {row.fine ? (
-                      <p className="mt-2 text-[11px]">
-                        Fine <span className="font-semibold text-ink">{peso(row.fine.amount)}</span>{' '}
-                        <span className="capitalize text-ink-faint">({row.fine.status})</span>
-                      </p>
-                    ) : row.state.key === 'overdue' ? (
-                      <p className="mt-2 text-[11px] text-red-600">
-                        Estimated fine {peso(overdueFineEstimate(row))} ·{' '}
-                        {overdueDays(row)} days late
-                      </p>
-                    ) : null}
+                     <p className="mt-2 text-[11px] text-ink-faint">Fine amounts in Phase 7</p>
                   </div>
                 </li>
               ))}
             </ul>
           </>
-        ) : (
+         ) : !loading && !loadError ? (
           <EmptyState
             icon={tab === 'returned' ? BookOpen : BookMarked}
             title={
@@ -373,21 +362,16 @@ export default function MyLoans() {
               ) : null
             }
           />
-        )}
+         ) : null}
       </div>
+      {page && page.items.length < page.total ? (
+        <div className="flex justify-center"><Button variant="secondary" onClick={loadMore} loading={moreLoading}>Load more history</Button></div>
+      ) : null}
 
       <div className="flex items-start gap-3 rounded-2xl border border-cream-300 bg-cream-50 p-4 text-sm text-ink-muted">
         <ReceiptText size={18} className="mt-0.5 shrink-0 text-brass-600" aria-hidden="true" />
         <p>
-          Estimated fines on overdue loans are not final until a librarian records the return. The
-          final amount appears on your{' '}
-          <Link
-            to="/fines"
-            className="font-medium text-forest-700 underline-offset-4 hover:underline"
-          >
-            fines page
-          </Link>
-          .
+          Overdue fines are assessed by the backend on return. Fine amounts and the fines page remain unavailable until Phase 7.
         </p>
       </div>
 

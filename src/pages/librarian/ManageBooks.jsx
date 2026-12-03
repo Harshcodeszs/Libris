@@ -9,6 +9,8 @@ import {
 } from 'lucide-react'
 import { useToast } from '../../context/ToastContext'
 import { createBook, deleteBook, listBooks, updateBook } from '../../lib/bookRequests'
+import { listStaffBorrows } from '../../lib/borrowRequests'
+import { formatManilaDate } from '../../lib/borrowDates'
 import { BOOK_STATUS, BOOK_STATUSES, CATEGORIES } from '../../lib/constants'
 import PageHeader from '../../components/ui/PageHeader'
 import Button from '../../components/ui/Button'
@@ -48,6 +50,26 @@ export default function ManageBooks() {
   const { counts } = current
   const filtered = current.items
   const showLoading = loading || page.key !== key
+  const borrowedIds = filtered.filter((book) => book.status === BOOK_STATUS.BORROWED)
+    .map((book) => book.book_id).join(',')
+  const [borrowers, setBorrowers] = useState({})
+  const [borrowerError, setBorrowerError] = useState('')
+  const [borrowerRetry, setBorrowerRetry] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
+    setBorrowers({})
+    setBorrowerError('')
+    if (!borrowedIds || showLoading) return () => controller.abort()
+    Promise.all(borrowedIds.split(',').map(async (bookId) => {
+      const page = await listStaffBorrows({ bookId: Number(bookId), status: 'active', limit: 1, signal: controller.signal })
+      return [bookId, page.items[0] || null]
+    })).then((pairs) => {
+      if (!controller.signal.aborted) setBorrowers(Object.fromEntries(pairs))
+    }).catch((failure) => {
+      if (!controller.signal.aborted) setBorrowerError(failure.message)
+    })
+    return () => controller.abort()
+  }, [borrowedIds, showLoading, retry, borrowerRetry])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -203,6 +225,12 @@ export default function ManageBooks() {
           </Button>
         }
       />
+      {borrowerError ? <p role="alert" className="card p-4 text-sm text-red-700">
+        Could not load borrower details: {borrowerError}{' '}
+        <Button size="sm" variant="secondary" onClick={() => setBorrowerRetry((value) => value + 1)}>
+          Retry borrower details
+        </Button>
+      </p> : null}
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {[
@@ -318,7 +346,11 @@ export default function ManageBooks() {
                         <Badge tone={statusTone(book.status)}>{book.status}</Badge>
                       </td>
                       <td className="text-xs text-ink-muted">
-                        {book.status === BOOK_STATUS.BORROWED ? 'On loan' : book.status === BOOK_STATUS.AVAILABLE ? 'On shelf' : 'Off shelf'}
+                         {book.status === BOOK_STATUS.BORROWED
+                           ? borrowers[book.book_id]
+                             ? `${borrowers[book.book_id].student.first_name} ${borrowers[book.book_id].student.last_name} · due ${formatManilaDate(borrowers[book.book_id].due_date)}`
+                             : borrowerError ? 'On loan · borrower details unavailable' : 'On loan · borrower details loading'
+                           : book.status === BOOK_STATUS.AVAILABLE ? 'On shelf' : 'Off shelf'}
                       </td>
                       <td>
                         <div className="flex items-center justify-end gap-1">
@@ -364,7 +396,11 @@ export default function ManageBooks() {
                     </div>
                     <p className="mt-1 text-[11px] text-ink-faint">{book.category}</p>
                     <p className="mt-1 text-[11px] text-ink-muted">
-                      Copy status: {book.status === BOOK_STATUS.BORROWED ? 'On loan' : book.status === BOOK_STATUS.AVAILABLE ? 'On shelf' : 'Off shelf'}
+                       Copy status: {book.status === BOOK_STATUS.BORROWED
+                         ? borrowers[book.book_id]
+                           ? `${borrowers[book.book_id].student.first_name} ${borrowers[book.book_id].student.last_name} · due ${formatManilaDate(borrowers[book.book_id].due_date)}`
+                           : borrowerError ? 'On loan · borrower details unavailable' : 'On loan · borrower details loading'
+                         : book.status === BOOK_STATUS.AVAILABLE ? 'On shelf' : 'Off shelf'}
                     </p>
                     <div className="mt-2 flex gap-1">
                       <Button size="sm" variant="secondary" onClick={() => openEdit(book)}>

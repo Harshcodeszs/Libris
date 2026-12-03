@@ -171,6 +171,12 @@ def test_staff_reads_five_statuses_historical_book_and_processor_and_filtered_pa
         }).json()
         assert filtered["total"] == 1
         assert filtered["items"][0]["borrow_id"] == ids["borrows"][2]
+        exact_copy = client.get("/borrows", params={
+            "book_id": ids["books"][1], "status": "active",
+        }).json()
+        assert exact_copy["total"] == 1
+        assert [row["borrow_id"] for row in exact_copy["items"]] == [ids["borrows"][1]]
+        assert client.get("/borrows", params={"book_id": ids["books"][0], "status": "active"}).json()["total"] == 0
         second = client.get("/borrows", params={
             "q": batch, "limit": 2, "offset": 2
         }).json()

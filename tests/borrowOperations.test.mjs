@@ -121,16 +121,11 @@ test('staff rejection keeps the copy available and the reviewed request in histo
   assert.throws(() => operations.cancelBorrowRequestRecord(request.borrow_id, 1), /Only pending requests/)
 })
 
-test('student history displays a declined request without a pending count or cancel control', async () => {
+test('authenticated student history ignores legacy local requests while loading the API', async () => {
   seed()
   const db = getDB()
   const request = operations.requestBorrowRecord({ studentId: 1, bookId: 1 })
   operations.rejectBorrowRequest(request.borrow_id, { librarianId: 8 })
-  const rejected = getDB().borrows.find((row) => row.borrow_id === request.borrow_id)
-  rejected.request_date = '2020-01-01'
-  rejected.borrow_date = '2020-01-01'
-  rejected.due_date = '2020-01-15'
-  saveDB(getDB())
   const { default: MyLoans } = await server.ssrLoadModule('/src/pages/student/MyLoans.jsx')
   const { AuthContext } = await server.ssrLoadModule('/src/context/AuthContext.jsx')
   const { ToastProvider } = await server.ssrLoadModule('/src/context/ToastContext.jsx')
@@ -139,13 +134,9 @@ test('student history displays a declined request without a pending count or can
       createElement(AuthContext.Provider, { value: { user: { id: 1, role: 'student' } } },
         createElement(ToastProvider, null, createElement(MyLoans)))),
   )
-  assert.equal((markup.match(/Declined/g) || []).length, 2)
-  assert.doesNotMatch(markup, /Cancel request|Awaiting approval/)
-  assert.match(markup, /Pending requests<\/p><p[^>]*>0<\/p>/)
-  assert.match(markup, /On loan<\/p><p[^>]*>0<\/p>/)
-  assert.match(markup, /Returned<\/p><p[^>]*>0<\/p>/)
-  assert.doesNotMatch(markup, /Estimated fine ₱|>est\.<\/span>/)
-  assert.match(markup, /<dt[^>]*>Requested<\/dt>/)
+  assert.equal(operations.readStudentLoans(1).loans[0].status, 'rejected')
+  assert.match(markup, /Loading borrowing history/)
+  assert.doesNotMatch(markup, /Declined|Cancel request|Estimated fine ₱|Requested<\/dt>/)
 })
 
 test('desk issue requires selections and a future due date before changing storage', () => {

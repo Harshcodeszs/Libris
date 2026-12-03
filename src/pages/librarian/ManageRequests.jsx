@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   CheckCircle2,
   Clock,
@@ -8,16 +8,12 @@ import {
   Users,
   XCircle,
 } from 'lucide-react'
-import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
-import { getBorrowStatus } from '../../lib/rules'
-import {
-  approveBorrowRequest,
-  readBorrowRequests,
-  rejectBorrowRequest,
-} from '../../lib/borrowOperations'
-import { BORROW_STATUS, LOAN_PERIOD_DAYS } from '../../lib/constants'
-import { addDaysISO, formatDate, fullName, todayISO } from '../../lib/format'
+import { approveBorrow, listStaffBorrows, rejectBorrow } from '../../lib/borrowRequests'
+import { listBooks } from '../../lib/bookRequests'
+import { BORROW_STATUS, BOOK_STATUS } from '../../lib/constants'
+import { formatManilaDate } from '../../lib/borrowDates'
+import { fullName } from '../../lib/format'
 import PageHeader from '../../components/ui/PageHeader'
 import Button from '../../components/ui/Button'
 import Badge from '../../components/ui/Badge'
@@ -29,86 +25,153 @@ import ConfirmDialog from '../../components/ui/ConfirmDialog'
 import BookCover from '../../components/books/BookCover'
 
 function requestStatusLabel(borrow) {
-  const status = getBorrowStatus(borrow)
+  const status = borrow.status
   if (status === BORROW_STATUS.REJECTED) return { label: 'Declined', tone: 'danger' }
   if (status === BORROW_STATUS.CANCELLED) return { label: 'Cancelled', tone: 'neutral' }
   return { label: 'Pending', tone: 'warning' }
 }
 
 export default function ManageRequests() {
-  const { user } = useAuth()
   const { notify } = useToast()
-  const [tick, setTick] = useState(0)
+  const [retry, setRetry] = useState(0)
+  const [pages, setPages] = useState(null)
+  const [availableCount, setAvailableCount] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const [moreLoading, setMoreLoading] = useState('')
+  const [writeNotice, setWriteNotice] = useState('')
+  const generation = useRef(0)
+  const moreController = useRef(null)
+  const writing = useRef(false)
   const [tab, setTab] = useState('pending')
   const [query, setQuery] = useState('')
   const [action, setAction] = useState(null)
   const [working, setWorking] = useState(false)
 
-  // Read Requests, counts, visible requests
-  const { pending, reviewed, availableCount } = useMemo(() => {
-    const requests = readBorrowRequests()
-    return {
-      pending: requests.pending.map((row) => ({ ...row, requestState: requestStatusLabel(row) })),
-      reviewed: requests.reviewed.map((row) => ({ ...row, requestState: requestStatusLabel(row) })),
-      availableCount: requests.availableCount,
-    }
-  }, [tick])
+  const search = query.trim().slice(0, 100)
+  useEffect(() => {
+    const request = ++generation.current
+    const controller = new AbortController()
+    setLoading(true)
+    setLoadError('')
+    Promise.all([
+      ...['pending', 'rejected', 'cancelled'].map((status) => listStaffBorrows({ status, q: search, signal: controller.signal })),
+      listBooks({ status: BOOK_STATUS.AVAILABLE, limit: 1, signal: controller.signal }),
+    ]).then(([pending, rejected, cancelled, books]) => {
+      if (generation.current !== request) return
+      setPages({ pending, rejected, cancelled, search })
+      setAvailableCount(books.total)
+      setWriteNotice('')
+    }).catch((failure) => {
+      if (generation.current === request && failure.name !== 'AbortError') setLoadError(failure.message)
+    }).finally(() => { if (generation.current === request) setLoading(false) })
+    return () => { generation.current++; controller.abort(); moreController.current?.abort() }
+  }, [search, retry])
 
+  const current = pages?.search === search ? pages : null
+  const pending = (current?.pending.items || []).map((row) => ({ ...row, requestState: requestStatusLabel(row) }))
+  const reviewed = [...(current?.rejected.items || []), ...(current?.cancelled.items || [])]
+    .sort((a, b) => b.request_date.localeCompare(a.request_date) || b.borrow_id - a.borrow_id)
+    .map((row) => ({ ...row, requestState: requestStatusLabel(row) }))
   const waitingStudents = new Set(pending.map((row) => row.student_id)).size
-  const counts = { pending: pending.length, reviewed: reviewed.length }
+  const counts = { pending: current?.pending.total || 0, reviewed: (current?.rejected.total || 0) + (current?.cancelled.total || 0) }
+  const visible = tab === 'pending' ? pending : reviewed
 
-  const visible = (tab === 'pending' ? pending : reviewed).filter((row) => {
-    const haystack = `${row.student?.first_name || ''} ${row.student?.last_name || ''} ${
-      row.student?.student_email || ''
-    } ${row.book?.title || ''} ${row.book?.author || ''}`.toLowerCase()
-    return haystack.includes(query.trim().toLowerCase())
-  })
+  function refresh() {
+    generation.current++
+    moreController.current?.abort()
+    moreController.current = null
+    setPages(null)
+    setLoading(true)
+    setRetry((n) => n + 1)
+  }
+
+  function changeSearch(value) {
+    if (value.trim().slice(0, 100) !== search) {
+      generation.current++
+      moreController.current?.abort()
+      moreController.current = null
+      setPages(null)
+      setLoading(true)
+      setLoadError('')
+    }
+    setQuery(value)
+  }
+
+  async function loadMore(status) {
+    const page = current?.[status]
+    if (!page || page.items.length >= page.total || moreController.current) return
+    const controller = new AbortController()
+    const request = generation.current
+    moreController.current = controller
+    setMoreLoading(status)
+    try {
+      const next = await listStaffBorrows({ status, q: search, offset: page.items.length, signal: controller.signal })
+      if (generation.current === request && !controller.signal.aborted) {
+        setPages((previous) => previous?.search === search ? {
+          ...previous, [status]: { ...next, items: [...previous[status].items, ...next.items] },
+        } : previous)
+      }
+    } catch (failure) {
+      if (generation.current === request && failure.name !== 'AbortError') setLoadError(failure.message)
+    } finally {
+      if (moreController.current === controller) moreController.current = null
+      if (generation.current === request) setMoreLoading('')
+    }
+  }
 
   const approve = (row) => setAction({ type: 'approve', row })
   const decline = (row) => setAction({ type: 'reject', row })
 
   // UPDATE Approve request operation
-  const handleApproveRequest = () => {
-    if (!action) return
+  const handleApproveRequest = async () => {
+    if (!action || writing.current) return
+    writing.current = true
     setWorking(true)
     try {
-      const borrow = approveBorrowRequest(action.row.borrow_id, {
-        librarianId: user.id,
-        actorRole: user.role,
-      })
+      const borrow = await approveBorrow(action.row.borrow_id)
       notify(
-        `Request approved. “${action.row.book?.title || 'The copy'}” is due ${formatDate(
+        `Request approved. “${action.row.book?.title || 'The copy'}” is due ${formatManilaDate(
           borrow.due_date,
         )}.`,
         'success',
       )
       setAction(null)
-      setTick((value) => value + 1)
+      setWriteNotice('Request approved; a failed refresh can be retried without approving again.')
+      refresh()
     } catch (error) {
       notify(error.message, 'error')
-      setAction(null)
+      if (error.status === 0) {
+        setAction(null)
+        setWriteNotice('Approval outcome is uncertain. Refresh requests before another action.')
+        refresh()
+      }
     } finally {
+      writing.current = false
       setWorking(false)
     }
   }
 
   // Update Reject request operation
-  const handleRejectRequest = () => {
-    if (!action) return
+  const handleRejectRequest = async () => {
+    if (!action || writing.current) return
+    writing.current = true
     setWorking(true)
     try {
-      rejectBorrowRequest(action.row.borrow_id, {
-        librarianId: user.id,
-        actorRole: user.role,
-        reason: 'Declined by the library desk.',
-      })
+      await rejectBorrow(action.row.borrow_id, 'Declined by the library desk.')
       notify('Request declined. The copy stays available for other students.', 'info')
       setAction(null)
-      setTick((value) => value + 1)
+      setWriteNotice('Request declined; a failed refresh can be retried without declining again.')
+      refresh()
     } catch (error) {
       notify(error.message, 'error')
-      setAction(null)
+      if (error.status === 0) {
+        setAction(null)
+        setWriteNotice('Decline outcome is uncertain. Refresh requests before another action.')
+        refresh()
+      }
     } finally {
+      writing.current = false
       setWorking(false)
     }
   }
@@ -126,11 +189,9 @@ export default function ManageRequests() {
             : `Decline “${action.row.book?.title || 'this request'}”?`,
         description:
           action.type === 'approve'
-            ? `${
-                action.row.student ? fullName(action.row.student) : 'The student'
-              } will receive the copy until ${formatDate(
-                addDaysISO(todayISO(), LOAN_PERIOD_DAYS),
-              )}. The book will be marked Borrowed.`
+             ? `${
+                 action.row.student ? fullName(action.row.student) : 'The student'
+               } will receive this copy for 14 days from approval. The server assigns the due date and marks the book Borrowed.`
             : `${
                 action.row.student ? fullName(action.row.student) : 'The student'
               } will be notified that the request was declined. The copy stays Available.`,
@@ -149,10 +210,10 @@ export default function ManageRequests() {
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {[
-          ['Pending requests', pending.length, Inbox, 'text-brass-700'],
-          ['Students waiting', waitingStudents, Users, 'text-ink'],
-          ['Available copies', availableCount, Library, 'text-forest-700'],
-          ['Reviewed', reviewed.length, XCircle, 'text-ink-muted'],
+           ['Pending requests (search)', current ? counts.pending : '—', Inbox, 'text-brass-700'],
+           ['Loaded students waiting', current ? waitingStudents : '—', Users, 'text-ink'],
+           ['Available copies', availableCount ?? '—', Library, 'text-forest-700'],
+           ['Reviewed (search)', current ? counts.reviewed : '—', XCircle, 'text-ink-muted'],
         ].map(([label, value, Icon, tone]) => (
           <div key={label} className="card flex items-center gap-3 px-4 py-3.5">
             <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-cream-100 text-ink-muted">
@@ -181,14 +242,20 @@ export default function ManageRequests() {
           <div className="mt-3">
             <SearchInput
               value={query}
-              onChange={setQuery}
+               onChange={changeSearch}
+               maxLength={100}
               placeholder="Search by student or book…"
               aria-label="Search borrow requests"
             />
           </div>
         </div>
 
-        {visible.length ? (
+         {loading ? <p role="status" className="p-4 text-sm text-ink-muted">Loading requests…</p> : null}
+         {loadError ? <p role="alert" className="p-4 text-sm text-red-700">Could not load requests: {loadError}{' '}
+           <Button size="sm" variant="secondary" onClick={refresh}>Retry requests load</Button>
+         </p> : null}
+         {writeNotice && loadError ? <p role="status" className="px-4 text-sm">{writeNotice}</p> : null}
+         {visible.length ? (
           <>
             <div className="hidden lg:block">
               <table className="table-base">
@@ -233,13 +300,13 @@ export default function ManageRequests() {
                                 {row.student ? fullName(row.student) : 'Former student'}
                               </p>
                               <p className="truncate text-xs text-ink-faint">
-                                {row.student?.student_email || '—'}
+                                 {row.student?.email || '—'}
                               </p>
                             </div>
                           </div>
                         </td>
                         <td className="whitespace-nowrap text-xs">
-                          {formatDate(row.request_date || row.borrow_date)}
+                           {formatManilaDate(row.request_date)}
                         </td>
                         <td>
                           <Badge
@@ -288,7 +355,7 @@ export default function ManageRequests() {
                             </div>
                           ) : (
                             <span className="text-xs text-ink-faint">
-                              {formatDate(row.rejected_date || row.cancelled_date)}
+                               {formatManilaDate(row.rejected_date || row.cancelled_date)}
                             </span>
                           )}
                         </td>
@@ -319,7 +386,7 @@ export default function ManageRequests() {
                       </div>
 
                       <p className="mt-2 text-[11px] text-ink-muted">
-                        Requested {formatDate(row.request_date || row.borrow_date, 'MMM d')} ·{' '}
+                         Requested {formatManilaDate(row.request_date)} ·{' '}
                         {row.book?.status || 'Removed'}
                       </p>
 
@@ -335,7 +402,7 @@ export default function ManageRequests() {
                         </div>
                       ) : (
                         <p className="mt-2 text-[11px] text-ink-faint">
-                          Reviewed {formatDate(row.rejected_date || row.cancelled_date)}
+                           Reviewed {formatManilaDate(row.rejected_date || row.cancelled_date)}
                         </p>
                       )}
                     </div>
@@ -344,7 +411,7 @@ export default function ManageRequests() {
               })}
             </ul>
           </>
-        ) : (
+         ) : !loading && !loadError ? (
           <EmptyState
             icon={
               query ? SearchX : tab === 'pending' ? Inbox : XCircle
@@ -364,8 +431,16 @@ export default function ManageRequests() {
                   : 'Declined and cancelled requests will be listed here.'
             }
           />
-        )}
-      </div>
+         ) : null}
+       </div>
+       {current && (tab === 'pending' ? ['pending'] : ['rejected', 'cancelled']).map((status) =>
+         current[status].items.length < current[status].total ? (
+           <div key={status} className="flex justify-center">
+             <Button variant="secondary" onClick={() => loadMore(status)} loading={moreLoading === status}>
+               Load more {tab === 'pending' ? 'pending requests' : `${status} requests`}
+             </Button>
+           </div>
+         ) : null)}
 
       <div className="flex items-start gap-3 rounded-2xl border border-cream-300 bg-cream-50 p-4 text-sm text-ink-muted">
         <Clock size={18} className="mt-0.5 shrink-0 text-forest-600" aria-hidden="true" />
