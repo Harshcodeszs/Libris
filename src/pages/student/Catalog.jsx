@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   ArrowUpRight,
@@ -6,18 +6,11 @@ import {
   Library,
   SearchX,
   SlidersHorizontal,
-  TriangleAlert,
 } from 'lucide-react'
-import { useAuth } from '../../context/AuthContext'
-import { useToast } from '../../context/ToastContext'
-import { getDB } from '../../lib/db'
-import { canBorrow } from '../../lib/rules'
-import { readStudentBorrowState, requestBorrowRecord } from '../../lib/borrowOperations'
+import { listBooks } from '../../lib/bookRequests'
 import { BOOK_STATUS, BOOK_STATUSES, CATEGORIES } from '../../lib/constants'
-import { peso } from '../../lib/format'
 import Button from '../../components/ui/Button'
 import Badge, { statusTone } from '../../components/ui/Badge'
-import ConfirmDialog from '../../components/ui/ConfirmDialog'
 import SearchInput from '../../components/ui/SearchInput'
 import Select from '../../components/ui/Select'
 import PageHeader from '../../components/ui/PageHeader'
@@ -25,95 +18,85 @@ import EmptyState from '../../components/ui/EmptyState'
 import BookCover from '../../components/books/BookCover'
 
 export default function Catalog() {
-  const { user } = useAuth()
-  const { notify } = useToast()
-  const [tick, setTick] = useState(0)
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('all')
   const [status, setStatus] = useState('all')
-  const [selected, setSelected] = useState(null)
-  const [borrowing, setBorrowing] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const [page, setPage] = useState({ key: '', items: [], total: 0, catalogTotal: 0, available: 0 })
+  const [loading, setLoading] = useState(true)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [error, setError] = useState('')
+  const generation = useRef(0)
+  const pageBusy = useRef(false)
+  const key = JSON.stringify([query.trim().slice(0, 100), category, status])
+  const current = page.key === key ? page : { key, items: [], total: 0, catalogTotal: 0, available: 0 }
+  const filtered = current.items
+  const showLoading = loading || page.key !== key
 
-  // Read Borrow state, books, eligibility
-  const { student, active, pending } = useMemo(
-    () => readStudentBorrowState(user.id),
-    [user.id, tick],
-  )
-  const activeCount = active.length
-  const pendingIds = new Set(pending.map((borrow) => borrow.book_id))
-  const pendingCount = pendingIds.size
-
-  const books = useMemo(() => {
-    return getDB()
-      .books.slice()
-      .sort((a, b) => a.title.localeCompare(b.title))
-  }, [tick])
-
-  const eligibility = useMemo(() => {
-    const map = new Map()
-    books.forEach((book) => {
-      map.set(book.book_id, canBorrow(user.id, book.book_id))
+  useEffect(() => {
+    const controller = new AbortController()
+    const request = ++generation.current
+    const filters = { q: query.trim().slice(0, 100), category, status }
+    setLoading(true)
+    setError('')
+    setLoadingMore(false)
+    pageBusy.current = false
+    Promise.all([
+      listBooks({ ...filters, limit: 20, offset: 0, signal: controller.signal }),
+      listBooks({ limit: 1, offset: 0, signal: controller.signal }),
+      listBooks({ status: BOOK_STATUS.AVAILABLE, limit: 1, offset: 0, signal: controller.signal }),
+    ]).then(([books, all, available]) => {
+      if (generation.current === request) {
+        setPage({ key, items: books.items, total: books.total, catalogTotal: all.total, available: available.total })
+        setLoading(false)
+      }
+    }).catch((failure) => {
+      if (generation.current === request && failure.name !== 'AbortError') {
+        setError(failure.message)
+        setLoading(false)
+      }
     })
-    return map
-  }, [books, user.id, tick])
+    return () => { controller.abort(); generation.current += 1 }
+  }, [key, retry])
 
-  const availableCount = books.filter((book) => book.status === BOOK_STATUS.AVAILABLE).length
-
-  const filtered = books.filter((book) => {
-    const haystack = `${book.title} ${book.author} ${book.category}`.toLowerCase()
-    const matchesQuery = haystack.includes(query.trim().toLowerCase())
-    const matchesCategory = category === 'all' || book.category === category
-    const matchesStatus = status === 'all' || book.status === status
-    return matchesQuery && matchesCategory && matchesStatus
-  })
-
-  const hasFilters = query.trim() || category !== 'all' || status !== 'all'
-
-  // CREATE - Request Borrow
-  const handleRequestBorrow = () => {
-    if (!selected) return
-    setBorrowing(true)
+  const loadMore = async () => {
+    if (pageBusy.current || showLoading || filtered.length >= current.total) return
+    pageBusy.current = true
+    const request = generation.current
+    setLoadingMore(true)
     try {
-      requestBorrowRecord({ studentId: user.id, bookId: selected.book_id })
-      notify(`Request sent for “${selected.title}”. A librarian will review it.`, 'success')
-      setSelected(null)
-      setTick((value) => value + 1)
-    } catch (error) {
-      notify(error.message, 'error')
+      const next = await listBooks({
+        q: query.trim().slice(0, 100), category, status, limit: 20, offset: filtered.length,
+      })
+      if (generation.current === request) {
+        setPage((previous) => previous.key === key
+          ? { ...previous, items: [...previous.items, ...next.items], total: next.total }
+          : previous)
+      }
+    } catch (failure) {
+      if (generation.current === request) setError(failure.message)
     } finally {
-      setBorrowing(false)
+      if (generation.current === request) {
+        pageBusy.current = false
+        setLoadingMore(false)
+      }
     }
   }
+
+  const hasFilters = query.trim() || category !== 'all' || status !== 'all'
 
   return (
     <div className="space-y-6">
       <PageHeader
         eyebrow="Catalog"
         title="Browse the Collection"
-        description={`${books.length} titles on the shelves, ${availableCount} available right now. Each listing is a single physical copy.`}
+        description={showLoading ? 'Each listing is a single physical copy.' : `${current.catalogTotal} copies in the collection, ${current.available} available right now. Each listing is a single physical copy.`}
         actions={
           <div className="rounded-xl border border-cream-300 bg-white px-3.5 py-2 text-xs text-ink-muted shadow-sm">
-            <span className="font-semibold text-ink">{activeCount}</span> of{' '}
-            <span className="font-semibold text-ink">{student?.max_loan || 5}</span> loans used
-            {pendingCount ? (
-              <span className="block text-[10px] text-brass-700">
-                {pendingCount} pending {pendingCount === 1 ? 'request' : 'requests'}
-              </span>
-            ) : null}
+            Borrowing requests are coming in Phase 6.
           </div>
         }
       />
-
-      {student && activeCount + pendingCount >= student.max_loan ? (
-        <div className="flex items-start gap-3 rounded-2xl border border-brass-200 bg-brass-50 px-4 py-3.5">
-          <TriangleAlert size={17} className="mt-0.5 shrink-0 text-brass-700" aria-hidden="true" />
-          <p className="text-sm leading-relaxed text-brass-900">
-            You have reached your {student.max_loan}-book limit with active loans and pending
-            requests. Return a loan or wait for a request to be reviewed before requesting another
-            title.
-          </p>
-        </div>
-      ) : null}
 
       <div className="card p-4 sm:p-5">
         <div className="grid gap-3 lg:grid-cols-[1.6fr_1fr_1fr_auto]">
@@ -168,18 +151,23 @@ export default function Catalog() {
         </div>
 
         <p className="mt-3 text-xs text-ink-faint" aria-live="polite">
-          Showing <span className="font-semibold text-ink-soft">{filtered.length}</span>{' '}
-          {filtered.length === 1 ? 'title' : 'titles'}
+          Showing <span className="font-semibold text-ink-soft">{filtered.length}</span> of{' '}
+          <span className="font-semibold text-ink-soft">{current.total}</span> copies
           {hasFilters ? ' matching your filters' : ''}.
         </p>
       </div>
 
-      {filtered.length ? (
+      {showLoading ? (
+        <p role="status" className="card p-5 text-sm text-ink-muted">Loading books…</p>
+      ) : error && !filtered.length ? (
+        <div role="alert" className="card p-5 text-sm text-red-700">
+          Could not load the catalog. {error}{' '}
+          <Button variant="secondary" size="sm" onClick={() => setRetry((value) => value + 1)}>Try again</Button>
+        </div>
+      ) : filtered.length ? (
         <div className="grid gap-4 sm:grid-cols-2 2xl:grid-cols-3">
           {filtered.map((book) => {
-            const check = eligibility.get(book.book_id) || { ok: false, reason: 'Unavailable.' }
             const unavailable = book.status !== BOOK_STATUS.AVAILABLE
-            const isPending = pendingIds.has(book.book_id)
             return (
               <article key={book.book_id} className="card card-hover flex gap-3.5 p-3.5">
                 <Link
@@ -217,33 +205,12 @@ export default function Catalog() {
 
                     <Button
                       size="sm"
-                      onClick={() => setSelected(book)}
-                      disabled={!check.ok || isPending}
-                      title={
-                        isPending
-                          ? 'Waiting for a librarian to approve your request.'
-                          : check.ok
-                            ? undefined
-                            : check.reason
-                      }
+                      disabled
+                      title="Borrowing requests will be available in Phase 6."
                     >
-                      {isPending
-                        ? 'Pending'
-                        : unavailable
-                          ? 'Unavailable'
-                          : check.ok
-                            ? 'Request'
-                            : 'Blocked'}
+                      {unavailable ? 'Unavailable' : 'Borrowing soon'}
                     </Button>
                   </div>
-
-                  {isPending ? (
-                    <p className="mt-1.5 text-[10px] leading-snug text-brass-700">
-                      Request pending librarian approval.
-                    </p>
-                  ) : !check.ok && !unavailable ? (
-                    <p className="mt-1.5 text-[10px] leading-snug text-ink-faint">{check.reason}</p>
-                  ) : null}
                 </div>
               </article>
             )
@@ -281,39 +248,22 @@ export default function Catalog() {
         </div>
       )}
 
-      <div className="flex items-start gap-3 rounded-2xl border border-cream-300 bg-cream-50 p-4 text-sm text-ink-muted">
-        <BookOpen size={18} className="mt-0.5 shrink-0 text-forest-600" aria-hidden="true" />
-        <p>
-          Requests are reviewed by a librarian. Once approved, the copy is marked borrowed and the
-          14-day due date begins. Pick the physical copy up at the desk.
-        </p>
-      </div>
-
-      <ConfirmDialog
-        open={Boolean(selected)}
-        onClose={() => setSelected(null)}
-        onConfirm={handleRequestBorrow}
-        loading={borrowing}
-        title={selected ? `Request “${selected.title}”?` : 'Request this book?'}
-        description={
-          selected
-            ? `This sends a borrow request to the library desk. You currently have ${activeCount} of ${
-                student?.max_loan || 5
-              } active loans and ${pendingCount} pending ${
-                pendingCount === 1 ? 'request' : 'requests'
-              }.`
-            : ''
-        }
-        confirmLabel="Send request"
-        tone="primary"
-      />
-
-      {student && activeCount === 0 ? (
-        <p className="text-center text-xs text-ink-faint">
-          Starting fresh — your first loan is free of fines as long as it returns on time. Overdue
-          rates are {peso(5)} per day.
+      {!showLoading && !error && filtered.length < current.total ? (
+        <div className="flex justify-center">
+          <Button variant="secondary" onClick={loadMore} loading={loadingMore} disabled={loadingMore}>
+            Load more
+          </Button>
+        </div>
+      ) : null}
+      {error && filtered.length ? (
+        <p role="alert" className="text-sm text-red-700">Could not load more books. {error}{' '}
+          <Button variant="secondary" size="sm" onClick={() => { setError(''); loadMore() }}>Try again</Button>
         </p>
       ) : null}
+      <div className="flex items-start gap-3 rounded-2xl border border-cream-300 bg-cream-50 p-4 text-sm text-ink-muted">
+        <BookOpen size={18} className="mt-0.5 shrink-0 text-forest-600" aria-hidden="true" />
+        <p>Browse available copies now. Borrowing requests will be available in Phase 6.</p>
+      </div>
     </div>
   )
 }

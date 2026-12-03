@@ -3,14 +3,14 @@ import { Link, useNavigate } from 'react-router-dom'
 import { AlertCircle, ArrowLeft, KeyRound, LogOut, ShieldCheck } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
-import { changePassword } from '../../lib/auth'
+import { changePassword } from '../../lib/authRequests'
 import { passwordIssues } from '../../lib/validation'
 import Brand from '../../components/layout/Brand'
 import Button from '../../components/ui/Button'
 import PasswordInput from '../../components/ui/PasswordInput'
 
 export default function ChangePassword() {
-  const { user, home, refresh, signOut } = useAuth()
+  const { user, home, nextStep, advance, signOut } = useAuth()
   const { notify } = useToast()
   const navigate = useNavigate()
   const [currentPassword, setCurrentPassword] = useState('')
@@ -19,11 +19,9 @@ export default function ChangePassword() {
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
-  if (!user) return null
+  const forced = nextStep === 'password_change'
 
-  const forced = user.mustChangePassword
-
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault()
     setError('')
     const issues = passwordIssues(newPassword)
@@ -38,10 +36,13 @@ export default function ChangePassword() {
 
     setSubmitting(true)
     try {
-      changePassword(user.role, user.id, currentPassword, newPassword)
-      refresh()
-      notify('Password updated. You can continue to your dashboard.', 'success')
-      navigate(home, { replace: true })
+      const result = await changePassword(currentPassword, newPassword)
+      setCurrentPassword('')
+      setNewPassword('')
+      setConfirmPassword('')
+      const nextUser = await advance(result.next_step)
+      if (nextUser) notify('Password updated.', 'success')
+      navigate(result.next_step === 'full' ? (nextUser ? { student: '/student', librarian: '/librarian', superlibrarian: '/super' }[nextUser.role] : '/login') : '/staff/mfa', { replace: true })
     } catch (err) {
       setError(err.message)
     } finally {
@@ -49,16 +50,21 @@ export default function ChangePassword() {
     }
   }
 
-  const handleSignOut = () => {
-    signOut()
-    navigate('/login', { replace: true })
+  const handleSignOut = async () => {
+    setError('')
+    try {
+      await signOut()
+      navigate('/login', { replace: true })
+    } catch {
+      setError('Could not sign out. Check your connection and try again.')
+    }
   }
 
   return (
     <div className="min-h-screen bg-cream-100 paper-grain">
       <header className="border-b border-cream-300 bg-cream-100/80 backdrop-blur">
         <div className="container-page flex h-16 items-center justify-between">
-          <Brand to={home} />
+          <Brand to={forced ? '/' : home} />
           <Button variant="ghost" size="sm" onClick={handleSignOut}>
             <LogOut size={15} />
             Sign out
@@ -150,7 +156,7 @@ export default function ChangePassword() {
           </div>
 
           <p className="mt-4 text-center text-xs text-ink-faint">
-            Signed in as {user.email}
+            {user ? `Signed in as ${user.email}` : 'Complete sign-in before opening your dashboard.'}
           </p>
         </div>
       </main>

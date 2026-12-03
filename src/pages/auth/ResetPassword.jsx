@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { AlertCircle, ArrowRight, CheckCircle2, KeyRound } from 'lucide-react'
-import { resetPassword } from '../../lib/auth'
+import { resetPassword } from '../../lib/authRequests'
 import { passwordIssues } from '../../lib/validation'
 import Button from '../../components/ui/Button'
 import PasswordInput from '../../components/ui/PasswordInput'
@@ -16,7 +16,7 @@ export default function ResetPassword() {
   const [done, setDone] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault()
     setError('')
     const issues = passwordIssues(password)
@@ -31,7 +31,9 @@ export default function ResetPassword() {
 
     setSubmitting(true)
     try {
-      resetPassword(token, password)
+      await resetPassword(token, password)
+      setPassword('')
+      setConfirmPassword('')
       setDone(true)
     } catch (err) {
       setError(err.message)
@@ -63,7 +65,7 @@ export default function ResetPassword() {
             </h1>
             <p className="mt-2 text-sm leading-relaxed text-ink-muted">
               {done
-                ? 'Your password has been changed. Sign in again with the new one.'
+                ? 'Your password has been changed. Sign in again with the new one. Staff will need to complete the required password and authenticator steps.'
                 : 'Pick something you have not used before. At least 8 characters with a letter and a number.'}
             </p>
           </div>

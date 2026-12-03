@@ -1,4 +1,4 @@
-import { normalizeEmail } from './format'
+import { normalizeEmail } from './format.js'
 
 export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 

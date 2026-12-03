@@ -177,7 +177,7 @@ test('setup page offers password reset when all three test accounts exist', asyn
   assert.match(markup, /replaces the old passwords/)
 })
 
-test('the app includes the setup page in development but excludes it in production', async () => {
+test('the app does not route to browser-only setup accounts in either build', async () => {
   async function compile(mode) {
     const old = process.env.NODE_ENV
     process.env.NODE_ENV = mode
@@ -196,6 +196,6 @@ test('the app includes the setup page in development but excludes it in producti
       process.env.NODE_ENV = old
     }
   }
-  assert.equal((await compile('development')).includes('Local test accounts'), true)
+  assert.equal((await compile('development')).includes('Local test accounts'), false)
   assert.equal((await compile('production')).includes('Local test accounts'), false)
 })

@@ -124,8 +124,6 @@ test('staff rejection keeps the copy available and the reviewed request in histo
 test('student history displays a declined request without a pending count or cancel control', async () => {
   seed()
   const db = getDB()
-  db.session = { role: 'student', id: 1 }
-  saveDB(db)
   const request = operations.requestBorrowRecord({ studentId: 1, bookId: 1 })
   operations.rejectBorrowRequest(request.borrow_id, { librarianId: 8 })
   const rejected = getDB().borrows.find((row) => row.borrow_id === request.borrow_id)
@@ -134,11 +132,11 @@ test('student history displays a declined request without a pending count or can
   rejected.due_date = '2020-01-15'
   saveDB(getDB())
   const { default: MyLoans } = await server.ssrLoadModule('/src/pages/student/MyLoans.jsx')
-  const { AuthProvider } = await server.ssrLoadModule('/src/context/AuthContext.jsx')
+  const { AuthContext } = await server.ssrLoadModule('/src/context/AuthContext.jsx')
   const { ToastProvider } = await server.ssrLoadModule('/src/context/ToastContext.jsx')
   const markup = renderToStaticMarkup(
     createElement(MemoryRouter, null,
-      createElement(AuthProvider, null,
+      createElement(AuthContext.Provider, { value: { user: { id: 1, role: 'student' } } },
         createElement(ToastProvider, null, createElement(MyLoans)))),
   )
   assert.equal((markup.match(/Declined/g) || []).length, 2)

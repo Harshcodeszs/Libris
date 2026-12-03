@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import {
   AlertCircle,
@@ -13,13 +13,9 @@ import {
   ShieldCheck,
   User,
 } from 'lucide-react'
-import { useAuth, ROLE_HOME } from '../../context/AuthContext'
+import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
-import {
-  beginStudentRegistration,
-  readRegistrationEmails,
-  resendStudentRegistration,
-} from '../../lib/studentOperations'
+import { register, resendVerification } from '../../lib/authRequests'
 import { passwordStrength, validateRegistration } from '../../lib/validation'
 import { cn } from '../../lib/format'
 import Brand from '../../components/layout/Brand'
@@ -60,8 +56,12 @@ const benefits = [
   },
 ]
 
+export function pendingAfterDeliveryError(error, email) {
+  return error.status === 503 ? { email, deliveryFailed: true } : null
+}
+
 export default function Register() {
-  const { user } = useAuth()
+  const { destination } = useAuth()
   const navigate = useNavigate()
   const { notify } = useToast()
   const [values, setValues] = useState(initialValues)
@@ -71,14 +71,9 @@ export default function Register() {
   const [submitting, setSubmitting] = useState(false)
   const [cooldown, setCooldown] = useState(0)
 
-  const takenEmails = useMemo(readRegistrationEmails, [])
-
   useEffect(() => {
-    if (!user) return
-    navigate(user.mustChangePassword ? '/change-password' : ROLE_HOME[user.role], {
-      replace: true,
-    })
-  }, [user, navigate])
+    if (destination) navigate(destination, { replace: true })
+  }, [destination, navigate])
 
   useEffect(() => {
     if (cooldown <= 0) return undefined
@@ -94,10 +89,10 @@ export default function Register() {
     if (formError) setFormError('')
   }
 //  Create operation Student 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault()
     setFormError('')
-    const result = validateRegistration(values, takenEmails)
+    const result = validateRegistration(values)
     setErrors(result.errors)
     if (!result.valid) {
       setFormError('Please fix the highlighted fields before continuing.')
@@ -105,28 +100,39 @@ export default function Register() {
     }
     setSubmitting(true)
     try {
-      const record = beginStudentRegistration(values)
-      setPending(record)
+      await register(values)
+      setPending({ email: values.email })
+      setValues((current) => ({ ...current, password: '', confirmPassword: '' }))
       setCooldown(30)
-      notify('Confirmation email sent. Open the link to activate your account.', 'info')
+      notify('Registration received. Check your email for a confirmation link.', 'info')
     } catch (error) {
-      setFormError(error.message)
+      const retry = pendingAfterDeliveryError(error, values.email)
+      if (retry) {
+        setPending(retry)
+        setValues((current) => ({ ...current, password: '', confirmPassword: '' }))
+        setFormError('')
+        notify('Email delivery is unavailable. Use resend to request a new link.', 'error')
+      } else {
+        setFormError(error.message)
+      }
     } finally {
       setSubmitting(false)
     }
   }
 
   // Update pending registration record with a new confirmation token and email
-  const handleResend = () => {
+  const handleResend = async () => {
+    if (cooldown > 0 || submitting) return
+    setSubmitting(true)
     try {
-      const next = resendStudentRegistration(pending.email, pending.token)
-      setPending(next)
+      await resendVerification(pending.email)
+      setPending((current) => ({ ...current, deliveryFailed: false }))
       setCooldown(30)
-      notify('A new confirmation email has been sent.', 'info')
+      notify('If eligible, a new confirmation link has been sent.', 'info')
     } catch (error) {
       notify(error.message, 'error')
-      setPending(null)
-      setCooldown(0)
+    } finally {
+      setSubmitting(false)
     }
   }
 
@@ -155,12 +161,12 @@ export default function Register() {
                 <MailCheck size={22} aria-hidden="true" />
               </span>
               <h1 className="mt-4 font-display text-3xl font-semibold tracking-tight text-ink">
-                Check your Gmail
+                {pending.deliveryFailed ? 'Email delivery unavailable' : 'Check your Gmail'}
               </h1>
               <p className="mt-2 max-w-xl text-sm leading-relaxed text-ink-muted">
-                We sent a confirmation link to{' '}
+                {pending.deliveryFailed ? 'We saved your registration for ' : 'Check for a confirmation link at '}
                 <span className="font-medium text-ink">{pending.email}</span>. Your student account
-                is created after you open it.
+                is activated after you open it.
               </p>
             </div>
 
@@ -171,16 +177,17 @@ export default function Register() {
                     <Mail size={18} aria-hidden="true" />
                   </span>
                   <div className="min-w-0">
-                    <p className="text-sm font-semibold text-ink">Confirmation email sent</p>
+                    <p className="text-sm font-semibold text-ink">{pending.deliveryFailed ? 'Try sending a new link' : 'Check your email'}</p>
                     <p className="mt-1 text-sm leading-relaxed text-ink-muted">
-                      Open the link sent to {pending.email} to activate your student account. If it
-                      does not arrive within a few minutes, check your spam folder.
+                      {pending.deliveryFailed ? 'The first delivery failed. Use resend to try again. ' : ''}
+                      If email delivery is configured, open the link sent to {pending.email} to activate your account.
+                      If it does not arrive, check your spam folder or contact the library.
                     </p>
                     <Button
                       variant="secondary"
                       size="sm"
                       onClick={handleResend}
-                      disabled={cooldown > 0}
+                      disabled={cooldown > 0 || submitting}
                       className="mt-3"
                     >
                       {cooldown > 0 ? `Resend in ${cooldown}s` : 'Resend confirmation email'}
@@ -192,7 +199,7 @@ export default function Register() {
               <ol className="grid gap-3 sm:grid-cols-3">
                 {[
                   ['Open the link', 'It activates your account.'],
-                  ['Account created', 'Student ID and 5-book limit assigned.'],
+                  ['Account activated', 'Your Student ID and 5-book limit are ready.'],
                   ['Sign in', 'Use your Gmail and password.'],
                 ].map(([title, body], index) => (
                   <li key={title} className="rounded-xl border border-cream-200 bg-cream-50 p-3.5">
@@ -441,7 +448,7 @@ export default function Register() {
 
             <p className="flex items-center justify-center gap-1.5 text-xs text-ink-faint">
               <CheckCircle2 size={13} className="text-forest-500" aria-hidden="true" />
-              Nothing is created until you confirm the link.
+              Your account stays inactive until you confirm the link.
             </p>
           </form>
 
