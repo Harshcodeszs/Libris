@@ -1,36 +1,31 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { ArrowRight, CheckCircle2, Loader2, MailX, ShieldCheck } from 'lucide-react'
-import { confirmStudentRegistration } from '../../lib/studentOperations'
-import { fullName } from '../../lib/format'
+import { ArrowRight, CheckCircle2, Loader2, MailX } from 'lucide-react'
+import { verifyEmail } from '../../lib/authRequests'
 import Button from '../../components/ui/Button'
 
 export default function VerifyEmail() {
   const [params] = useSearchParams()
   const token = params.get('token')
-  const started = useRef(false)
-  const [state, setState] = useState({ status: 'verifying', student: null, message: '' })
+  const request = useRef(null)
+  const [state, setState] = useState({ status: 'verifying', message: '' })
 
   // Verification 
   useEffect(() => {
-    if (started.current) return
-    started.current = true
-
     if (!token) {
       setState({
         status: 'error',
-        student: null,
         message: 'This page needs a confirmation token. Open the confirmation link from your email.',
       })
       return
     }
-
-    try {
-      const student = confirmStudentRegistration(token)
-      setState({ status: 'success', student, message: '' })
-    } catch (error) {
-      setState({ status: 'error', student: null, message: error.message })
-    }
+    let active = true
+    setState({ status: 'verifying', message: '' })
+    if (request.current?.token !== token) request.current = { token, promise: verifyEmail(token) }
+    request.current.promise
+      .then(() => { if (active) setState({ status: 'success', message: '' }) })
+      .catch((error) => { if (active) setState({ status: 'error', message: error.message }) })
+    return () => { active = false }
   }, [token])
 
   return (
@@ -69,28 +64,13 @@ export default function VerifyEmail() {
           </div>
 
           <div className="px-6 py-6 sm:px-8">
-            {state.status === 'success' && state.student ? (
+            {state.status === 'success' ? (
               <div className="space-y-5">
                 <div className="rounded-xl border border-forest-200 bg-forest-50 p-4">
                   <p className="text-xs font-semibold uppercase tracking-wider text-forest-700">
                     Student account
                   </p>
-                  <p className="mt-1 text-base font-semibold text-ink">
-                    {fullName(state.student)}
-                  </p>
-                  <p className="text-sm text-ink-muted">{state.student.student_email}</p>
-                  <div className="mt-3 flex flex-wrap gap-2 text-xs text-ink-muted">
-                    <span className="rounded-full bg-white px-2.5 py-1 ring-1 ring-inset ring-forest-200">
-                      Student ID #{state.student.student_id}
-                    </span>
-                    <span className="rounded-full bg-white px-2.5 py-1 ring-1 ring-inset ring-forest-200">
-                      {state.student.max_loan}-book limit
-                    </span>
-                    <span className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-1 ring-1 ring-inset ring-forest-200">
-                      <ShieldCheck size={12} className="text-forest-600" aria-hidden="true" />
-                      Gmail verified
-                    </span>
-                  </div>
+                  <p className="mt-1 text-sm text-ink-muted">Gmail verified. Sign in to view your student profile and borrowing limit.</p>
                 </div>
 
                 <Button as={Link} to="/login" size="lg" className="w-full">

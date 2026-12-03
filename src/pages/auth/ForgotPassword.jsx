@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertCircle, ArrowLeft, KeyRound, Mail } from 'lucide-react'
-import { requestPasswordReset } from '../../lib/auth'
+import { forgotPassword } from '../../lib/authRequests'
 import Button from '../../components/ui/Button'
 import Input from '../../components/ui/Input'
 import Brand from '../../components/layout/Brand'
@@ -12,7 +12,7 @@ export default function ForgotPassword() {
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault()
     setError('')
     if (!email.trim()) {
@@ -21,7 +21,7 @@ export default function ForgotPassword() {
     }
     setSubmitting(true)
     try {
-      requestPasswordReset(email)
+      await forgotPassword(email)
       setSent(true)
     } catch (err) {
       setError(err.message)
@@ -47,7 +47,7 @@ export default function ForgotPassword() {
             </h1>
             <p className="mt-2 text-sm leading-relaxed text-ink-muted">
               {sent
-                ? `If an account exists for ${email}, we sent a password reset link. It expires in one hour.`
+                ? `If eligible, a password reset link has been sent to ${email}. It expires in 15 minutes.`
                 : 'Enter the email on your student or staff account and we will send a reset link.'}
             </p>
           </div>
@@ -60,10 +60,10 @@ export default function ForgotPassword() {
                     <Mail size={18} aria-hidden="true" />
                   </span>
                   <div>
-                    <p className="text-sm font-semibold text-ink">Reset email sent</p>
+                    <p className="text-sm font-semibold text-ink">Check your email</p>
                     <p className="mt-1 text-sm leading-relaxed text-ink-muted">
-                      Open the link in the email to choose a new password. If it does not arrive
-                      within a few minutes, check your spam folder.
+                      If delivery is configured, open the link in the email to choose a new password.
+                      If it does not arrive, check your spam folder or contact the library.
                     </p>
                   </div>
                 </div>

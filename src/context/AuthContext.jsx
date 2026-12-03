@@ -1,5 +1,6 @@
-import { createContext, useCallback, useContext, useMemo, useState } from 'react'
-import * as authApi from '../lib/auth'
+import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef } from 'react'
+import * as authApi from '../lib/authRequests'
+import { authDestination, authReducer, initialAuth, mayEnterStep, requireNextStep, shouldRefreshOnFocus } from './authState'
 import { ROLE } from '../lib/constants'
 
 export const ROLE_HOME = {
@@ -8,38 +9,98 @@ export const ROLE_HOME = {
   [ROLE.SUPER]: '/super',
 }
 
-const AuthContext = createContext(null)
+export const AuthContext = createContext(null)
 
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(() => authApi.getSessionUser())
+  const [state, dispatch] = useReducer(authReducer, initialAuth)
+  const generation = useRef(0)
+  const statusRef = useRef(state.status)
+  statusRef.current = state.status
 
-  const signIn = useCallback((email, password) => {
-    const nextUser = authApi.login(email, password)
-    setUser(nextUser)
-    return nextUser
+  const refresh = useCallback(async () => {
+    const request = ++generation.current
+    dispatch({ type: 'loading' })
+    try {
+      const user = await authApi.loadUser()
+      if (generation.current === request) dispatch({ type: 'full', user })
+      return user
+    } catch (error) {
+      if (generation.current === request) {
+        dispatch({ type: error.status === 401 || error.status === 403 ? 'anonymous' : 'unavailable' })
+      }
+      return null
+    }
   }, [])
 
-  const signOut = useCallback(() => {
-    authApi.logout()
-    setUser(null)
+  useEffect(() => {
+    refresh()
+    const onFocus = () => {
+      if (shouldRefreshOnFocus(statusRef.current)) refresh()
+    }
+    window.addEventListener('focus', onFocus)
+    return () => {
+      generation.current += 1
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [refresh])
+
+  const advance = useCallback(async (step) => {
+    const request = ++generation.current
+    try {
+      requireNextStep(step)
+    } catch (error) {
+      dispatch({ type: 'anonymous' })
+      throw error
+    }
+    if (step === 'full') {
+      dispatch({ type: 'loading' })
+      try {
+        const user = await authApi.loadUser()
+        if (generation.current === request) dispatch({ type: 'full', user })
+        return user
+      } catch (error) {
+        if (generation.current === request) {
+          dispatch({ type: error.status === 401 || error.status === 403 ? 'anonymous' : 'unavailable' })
+        }
+        throw error
+      }
+    }
+    dispatch({ type: 'restricted', step })
+    return null
   }, [])
 
-  const refresh = useCallback(() => {
-    const nextUser = authApi.getSessionUser()
-    setUser(nextUser)
-    return nextUser
+  const signIn = useCallback(async (email, password) => {
+    const { next_step: step } = await authApi.login(email, password)
+    await advance(step)
+    return step
+  }, [advance])
+
+  const signOut = useCallback(async () => {
+    try {
+      await authApi.logout()
+    } catch (error) {
+      if (error.status !== 401) throw error
+    }
+    generation.current += 1
+    dispatch({ type: 'anonymous' })
   }, [])
 
+  const user = state.user
   const value = useMemo(
     () => ({
       user,
+      status: state.status,
+      nextStep: state.nextStep,
+      destination: authDestination(state),
+      mayEnterStep: (step) => mayEnterStep(state, step),
+      advance,
       signIn,
       signOut,
       refresh,
-      isAuthenticated: Boolean(user),
+      isAuthenticated: state.status === 'full',
       home: user ? ROLE_HOME[user.role] : '/login',
     }),
-    [user, signIn, signOut, refresh],
+    [state, user, advance, signIn, signOut, refresh],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

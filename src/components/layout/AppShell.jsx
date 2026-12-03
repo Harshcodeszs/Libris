@@ -98,6 +98,7 @@ function UserPanel({ user, onSignOut }) {
 export default function AppShell() {
   const { user, signOut } = useAuth()
   const [mobileOpen, setMobileOpen] = useState(false)
+  const [logoutError, setLogoutError] = useState('')
   const location = useLocation()
   const navigate = useNavigate()
 
@@ -118,9 +119,14 @@ export default function AppShell() {
 
   const sections = NAV[user.role] || []
   const home = ROLE_HOME[user.role]
-  const handleSignOut = () => {
-    signOut()
-    navigate('/login', { replace: true })
+  const handleSignOut = async () => {
+    setLogoutError('')
+    try {
+      await signOut()
+      navigate('/login', { replace: true })
+    } catch {
+      setLogoutError('Sign out failed. Check your connection and try again.')
+    }
   }
 
   return (
@@ -208,6 +214,11 @@ export default function AppShell() {
 
         <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
           <div className="mx-auto w-full max-w-7xl animate-fade-in">
+            {logoutError && <p role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{logoutError}</p>}
+            <p role="note" className="mb-5 rounded-xl border border-brass-200 bg-brass-50 px-4 py-3 text-sm text-brass-900">
+              Sign-in and your profile use the backend. Library records are browser-local data,
+              not connected to your backend account. Domain screens are paused until they can be safely integrated.
+            </p>
             <Outlet />
           </div>
         </main>

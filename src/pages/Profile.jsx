@@ -1,24 +1,14 @@
-import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import {
-  AlertTriangle,
   BookMarked,
   CalendarDays,
   KeyRound,
   MailCheck,
   RotateCcw,
-  Save,
   ShieldCheck,
   UserRound,
-  Users,
 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
-import { useToast } from '../context/ToastContext'
-import { updateOwnProfile } from '../lib/auth'
-import { getDB, resetDB } from '../lib/db'
-import { readStudentProfile, updateStudentAccount } from '../lib/studentOperations'
-import { getLibrarianWorkload } from '../lib/stats'
-import { isValidPhone, normalizePhone } from '../lib/validation'
 import { ROLE, ROLE_LABEL } from '../lib/constants'
 import { formatDate, peso } from '../lib/format'
 import PageHeader from '../components/ui/PageHeader'
@@ -26,79 +16,16 @@ import Avatar from '../components/ui/Avatar'
 import Badge from '../components/ui/Badge'
 import Button from '../components/ui/Button'
 import Input from '../components/ui/Input'
-import ConfirmDialog from '../components/ui/ConfirmDialog'
 
 export default function Profile() {
-  const { user, refresh, signOut } = useAuth()
-  const { notify } = useToast()
-  const navigate = useNavigate()
-  const [firstName, setFirstName] = useState(user.firstName)
-  const [lastName, setLastName] = useState(user.lastName)
-  const [contactNumber, setContactNumber] = useState(user.contactNumber || '')
-  const [error, setError] = useState('')
-  const [saving, setSaving] = useState(false)
-  const [resetOpen, setResetOpen] = useState(false)
-
-  // Student Profile Read Operation
-  const { student, openLoans, outstanding } =
-    user.role === ROLE.STUDENT
-      ? readStudentProfile(user.id)
-      : { student: null, openLoans: 0, outstanding: 0 }
-  const db = getDB()
-  const workload = user.role === ROLE.LIBRARIAN ? getLibrarianWorkload() : []
-  const myLoans =
-    user.role === ROLE.LIBRARIAN
-      ? workload.find((item) => item.librarian.librarian_id === user.id)?.loans || 0
-      : 0
-// Profile handler
-  const handleSave = (event) => {
-    event.preventDefault()
-    setError('')
-    if (!firstName.trim() || !lastName.trim()) {
-      setError('First and last name are required.')
-      return
-    }
-    if (user.role === ROLE.STUDENT && !isValidPhone(contactNumber)) {
-      setError('Use an 11-digit mobile number like 09171234567.')
-      return
-    }
-
-    setSaving(true)
-    try {
-      const values = {
-        firstName,
-        lastName,
-        contactNumber: normalizePhone(contactNumber),
-      }
-      if (user.role === ROLE.STUDENT) updateStudentAccount(user.id, values)
-      else updateOwnProfile(user.role, user.id, values)
-      const next = refresh()
-      if (next) {
-        setFirstName(next.firstName)
-        setLastName(next.lastName)
-        setContactNumber(next.contactNumber || '')
-      }
-      notify('Profile updated.', 'success')
-    } catch (err) {
-      setError(err.message)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const handleReset = () => {
-    resetDB()
-    signOut()
-    notify('Local data cleared. Sign in again to continue.', 'info')
-    navigate('/login', { replace: true })
-  }
+  const { user } = useAuth()
 
   return (
     <div className="space-y-6">
       <PageHeader
         eyebrow="Account"
         title="Profile and Settings"
-        description="Keep your name and contact details current. Your email is the sign-in identity and cannot be edited here."
+        description="Your identity is connected to the backend. Personal details are read-only during authentication integration."
       />
 
       <div className="grid gap-6 lg:grid-cols-[0.85fr_1.4fr]">
@@ -134,7 +61,7 @@ export default function Profile() {
                   )}
                 </div>
 
-                {student ? (
+                {user.role === ROLE.STUDENT ? (
                   <>
                     <div className="flex items-center justify-between gap-3">
                       <span className="flex items-center gap-2 text-ink-muted">
@@ -142,7 +69,7 @@ export default function Profile() {
                         Active loans
                       </span>
                       <span className="font-medium text-ink">
-                        {openLoans} / {student.max_loan}
+                          {user.activeCount} / {user.maxLoan}
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-3">
@@ -151,17 +78,17 @@ export default function Profile() {
                         Student ID
                       </span>
                       <span className="font-mono text-xs text-ink-soft">
-                        STU-{String(student.student_id).padStart(4, '0')}
+                          STU-{String(user.id).padStart(4, '0')}
                       </span>
                     </div>
-                    {student.created_at ? (
+                    {user.createdAt ? (
                       <div className="flex items-center justify-between gap-3">
                         <span className="flex items-center gap-2 text-ink-muted">
                           <CalendarDays size={15} className="text-ink-faint" />
                           Member since
                         </span>
                         <span className="text-xs text-ink-soft">
-                          {formatDate(student.created_at)}
+                          {formatDate(user.createdAt)}
                         </span>
                       </div>
                     ) : null}
@@ -172,12 +99,12 @@ export default function Profile() {
                       </span>
                       <span
                         className={
-                          outstanding > 0
+                          Number(user.unpaidTotal) > 0
                             ? 'text-sm font-semibold text-red-600'
                             : 'text-sm font-medium text-forest-700'
                         }
                       >
-                        {peso(outstanding)}
+                        {peso(Number(user.unpaidTotal || 0))}
                       </span>
                     </div>
                   </>
@@ -188,7 +115,7 @@ export default function Profile() {
                         <BookMarked size={15} className="text-ink-faint" />
                         Loans processed
                       </span>
-                      <span className="font-medium text-ink">{myLoans}</span>
+                      <span className="font-medium text-ink">{user.processedLoanCount}</span>
                     </div>
                     <div className="flex items-center justify-between gap-3">
                       <span className="flex items-center gap-2 text-ink-muted">
@@ -200,15 +127,7 @@ export default function Profile() {
                       </Badge>
                     </div>
                   </>
-                ) : (
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="flex items-center gap-2 text-ink-muted">
-                      <Users size={15} className="text-ink-faint" />
-                      Librarian accounts
-                    </span>
-                    <span className="font-medium text-ink">{db.librarians.length}</span>
-                  </div>
-                )}
+                ) : null}
               </div>
             </div>
           </section>
@@ -233,37 +152,21 @@ export default function Profile() {
               <h2 className="section-title">Personal details</h2>
             </div>
             <p className="mt-1 text-sm text-ink-muted">
-              These details appear on library records and borrow slips.
+              These details come from your backend profile. Profile editing is unavailable during this phase.
             </p>
 
-            <form onSubmit={handleSave} className="mt-5 space-y-4" noValidate>
-              {error ? (
-                <div
-                  role="alert"
-                  className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-sm text-red-700"
-                >
-                  <AlertTriangle size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
-                  {error}
-                </div>
-              ) : null}
-
+            <div className="mt-5 space-y-4">
               <div className="grid gap-4 sm:grid-cols-2">
                 <Input
                   label="First name"
-                  value={firstName}
-                  onChange={(event) => {
-                    setFirstName(event.target.value)
-                    if (error) setError('')
-                  }}
+                  value={user.firstName}
+                  disabled
                   required
                 />
                 <Input
                   label="Last name"
-                  value={lastName}
-                  onChange={(event) => {
-                    setLastName(event.target.value)
-                    if (error) setError('')
-                  }}
+                  value={user.lastName}
+                  disabled
                   required
                 />
               </div>
@@ -276,27 +179,18 @@ export default function Profile() {
                 hint="Email is your sign-in identity and cannot be changed here."
               />
 
-              {student ? (
+              {user.role === ROLE.STUDENT ? (
                 <Input
                   label="Contact number"
                   type="tel"
-                  value={contactNumber}
-                  onChange={(event) => {
-                    setContactNumber(event.target.value)
-                    if (error) setError('')
-                  }}
+                  value={user.contactNumber}
+                  disabled
                   hint="11-digit mobile number used by the library desk."
                   required
                 />
               ) : null}
 
-              <div className="flex justify-end">
-                <Button type="submit" loading={saving}>
-                  <Save size={16} />
-                  Save changes
-                </Button>
-              </div>
-            </form>
+            </div>
           </section>
 
           <section className="rounded-2xl border border-cream-300 bg-cream-50 p-5 sm:p-6">
@@ -307,13 +201,13 @@ export default function Profile() {
               <div className="min-w-0 flex-1">
                 <h2 className="font-display text-lg font-semibold text-ink">Local data</h2>
                 <p className="mt-1 text-sm leading-relaxed text-ink-muted">
-                  This build keeps everything in your browser. Clear the local database to remove
-                  all books, accounts, loans, fines and requests from this device.
+                  Domain records displayed elsewhere are browser-local data and are not connected to your backend account.
+                  Local data controls are unavailable while integration is in progress.
                 </p>
                 <Button
                   variant="secondary"
                   className="mt-3"
-                  onClick={() => setResetOpen(true)}
+                  disabled
                 >
                   <RotateCcw size={15} />
                   Clear local data
@@ -324,15 +218,6 @@ export default function Profile() {
         </div>
       </div>
 
-      <ConfirmDialog
-        open={resetOpen}
-        onClose={() => setResetOpen(false)}
-        onConfirm={handleReset}
-        title="Clear all local data?"
-        description="Every book, student, staff account, loan and fine will be permanently removed from this browser. You will be signed out."
-        confirmLabel="Clear and sign out"
-        tone="danger"
-      />
     </div>
   )
 }

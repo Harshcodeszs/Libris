@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { AlertCircle, ArrowRight, Mail, Sparkles } from 'lucide-react'
-import { useAuth, ROLE_HOME } from '../../context/AuthContext'
+import { useAuth } from '../../context/AuthContext'
 import Brand from '../../components/layout/Brand'
 import Button from '../../components/ui/Button'
 import Input from '../../components/ui/Input'
 import PasswordInput from '../../components/ui/PasswordInput'
 
 export default function Login() {
-  const { user, signIn } = useAuth()
+  const { destination, signIn } = useAuth()
   const navigate = useNavigate()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -16,13 +16,10 @@ export default function Login() {
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
-    if (!user) return
-    navigate(user.mustChangePassword ? '/change-password' : ROLE_HOME[user.role], {
-      replace: true,
-    })
-  }, [user, navigate])
+    if (destination) navigate(destination, { replace: true })
+  }, [destination, navigate])
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault()
     setError('')
     if (!email.trim() || !password) {
@@ -31,7 +28,8 @@ export default function Login() {
     }
     setSubmitting(true)
     try {
-      signIn(email, password)
+      await signIn(email, password)
+      setPassword('')
     } catch (err) {
       setError(err.message)
     } finally {

@@ -6,7 +6,7 @@ import Brand from './Brand'
 import Button from '../ui/Button'
 
 export default function PublicLayout() {
-  const { user, home } = useAuth()
+  const { user, home, destination, status } = useAuth()
 
   return (
     <div className="flex min-h-screen flex-col bg-cream-100">
@@ -28,10 +28,10 @@ export default function PublicLayout() {
               For students
             </Link>
 
-            {user ? (
-              <Button as={Link} to={home} variant="primary" size="sm" className="ml-1">
+            {user || status === 'restricted' ? (
+              <Button as={Link} to={destination || home} variant="primary" size="sm" className="ml-1">
                 <BookMarked size={15} />
-                Go to dashboard
+                {status === 'restricted' ? 'Continue sign-in' : 'Go to dashboard'}
               </Button>
             ) : (
               <>
