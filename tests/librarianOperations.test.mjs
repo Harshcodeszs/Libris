@@ -1,8 +1,6 @@
 import { after, before, beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'vite'
-import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
 
 let server
 let auth
@@ -56,26 +54,6 @@ test('permanent deletion is blocked before changing accounts or historical loans
   assert.equal(items.get('libris.db.v1'), before)
   assert.equal(getDB().borrows[0].librarian_id, librarian.librarian_id)
   assert.equal(auth.login('ada@example.com', 'SafePass123!').role, 'librarian')
-})
-
-test('the librarian page keeps delete controls visible but disabled', async () => {
-  auth.createLibrarian({
-    firstName: 'Ada',
-    lastName: 'Reader',
-    email: 'ada@example.com',
-    password: 'SafePass123!',
-  })
-  const { ToastProvider } = await server.ssrLoadModule('/src/context/ToastContext.jsx')
-  const { default: ManageLibrarians } = await server.ssrLoadModule('/src/pages/super/ManageLibrarians.jsx')
-  const markup = renderToStaticMarkup(
-    createElement(ToastProvider, null, createElement(ManageLibrarians)),
-  )
-  const deleteButtons = [...markup.matchAll(/<button\b[^>]*>.*?<\/button>/gs)]
-    .map(([button]) => button)
-    .filter((button) => /aria-label="Delete Ada Reader"/.test(button) || />Delete<\/button>$/.test(button))
-  assert.equal(deleteButtons.length, 2)
-  deleteButtons.forEach((button) => assert.match(button, /\sdisabled=""/))
-  assert.match(markup, /deletion is temporarily unavailable/i)
 })
 
 test('read orders librarians by name and counts processed loans without changing records', async () => {

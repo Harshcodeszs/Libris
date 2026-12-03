@@ -172,7 +172,7 @@ export default function App() {
           <Route
             path="/super/librarians"
             element={
-              <ProtectedRoute roles={[ROLE.SUPER]}>
+              <ProtectedRoute roles={[ROLE.SUPER]} integrated>
                 <ManageLibrarians />
               </ProtectedRoute>
             }

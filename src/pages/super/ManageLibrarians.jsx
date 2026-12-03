@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   KeyRound,
   Pencil,
@@ -10,11 +10,8 @@ import {
 } from 'lucide-react'
 import { useToast } from '../../context/ToastContext'
 import {
-  createLibrarianRecord,
-  deleteLibrarianRecord,
-  readLibrarians,
-  updateLibrarianRecord,
-} from '../../lib/librarianOperations'
+  createLibrarian, deactivateLibrarian, getLibrarian, listLibrarians, updateLibrarian,
+} from '../../lib/librarianRequests'
 import { formatDate, fullName } from '../../lib/format'
 import PageHeader from '../../components/ui/PageHeader'
 import Button from '../../components/ui/Button'
@@ -35,59 +32,146 @@ const emptyForm = {
   confirmPassword: '',
 }
 
+export function summarizeLoadedLibrarians(librarians) {
+  return {
+    pending: librarians.filter((item) => item.must_change_password).length,
+    processedLoans: librarians.reduce((sum, item) => sum + item.processed_loan_count, 0),
+  }
+}
+
 export default function ManageLibrarians() {
   const { notify } = useToast()
-  const [librarianView, setLibrarianView] = useState(readLibrarians)
+  const [page, setPage] = useState(null)
   const [query, setQuery] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [moreLoading, setMoreLoading] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const [retry, setRetry] = useState(0)
+  const [writeNotice, setWriteNotice] = useState('')
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState(null)
+  const [detailLoading, setDetailLoading] = useState(false)
   const [form, setForm] = useState(emptyForm)
   const [formError, setFormError] = useState('')
   const [saving, setSaving] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState(null)
-  const { librarians, loanCounts } = librarianView
+  const [deactivating, setDeactivating] = useState(false)
+  const generation = useRef(0)
+  const moreController = useRef(null)
+  const detailRequest = useRef(0)
+  const detailController = useRef(null)
+  const writing = useRef(false)
+  const search = query.trim()
+  const currentPage = page?.search === search ? page : null
+  const librarians = currentPage?.items || []
+  const total = currentPage?.total ?? 0
+  const { pending, processedLoans } = summarizeLoadedLibrarians(librarians)
 
-  // Read operation
-  const handleReadLibrarians = () => {
-    setLibrarianView(readLibrarians())
+  useEffect(() => {
+    const request = ++generation.current
+    const controller = new AbortController()
+    setLoading(true)
+    setLoadError('')
+    listLibrarians({ q: search, signal: controller.signal }).then((result) => {
+      if (generation.current === request) {
+        setPage({ ...result, search })
+        setWriteNotice('')
+      }
+    }).catch((failure) => {
+      if (generation.current === request && failure.name !== 'AbortError') setLoadError(failure.message)
+    }).finally(() => {
+      if (generation.current === request) setLoading(false)
+    })
+    return () => { generation.current++; controller.abort(); moreController.current?.abort(); detailController.current?.abort() }
+  }, [search, retry])
+
+  function refreshDirectory() {
+    generation.current++
+    moreController.current?.abort()
+    moreController.current = null
+    setMoreLoading(false)
+    setPage(null)
+    setLoading(true)
+    setLoadError('')
+    setRetry((n) => n + 1)
   }
 
-  const pending = librarians.filter((item) => item.must_change_password).length
-  const totalLoans = librarians.reduce(
-    (sum, librarian) => sum + (loanCounts.get(librarian.librarian_id) || 0),
-    0,
-  )
+  function changeSearch(value) {
+    if (value.trim() !== search) {
+      generation.current++
+      moreController.current?.abort()
+      moreController.current = null
+      setMoreLoading(false)
+      setPage(null)
+      setLoading(true)
+      setLoadError('')
+    }
+    setQuery(value)
+  }
 
-  const filtered = librarians.filter((librarian) => {
-    const haystack =
-      `${librarian.first_name} ${librarian.last_name} ${librarian.librarian_email} ${librarian.librarian_id}`.toLowerCase()
-    return haystack.includes(query.trim().toLowerCase())
-  })
+  async function loadMore() {
+    if (!currentPage || moreController.current || librarians.length >= total) return
+    const request = generation.current
+    const controller = new AbortController()
+    moreController.current = controller
+    setMoreLoading(true)
+    setLoadError('')
+    try {
+      const next = await listLibrarians({ q: search, offset: librarians.length, signal: controller.signal })
+      if (generation.current === request && !controller.signal.aborted) {
+        setPage((previous) => previous?.search === search
+          ? { ...previous, items: [...previous.items, ...next.items], total: next.total } : previous)
+      }
+    } catch (failure) {
+      if (generation.current === request && failure.name !== 'AbortError') setLoadError(failure.message)
+    } finally {
+      if (moreController.current === controller) moreController.current = null
+      if (generation.current === request) setMoreLoading(false)
+    }
+  }
 
   const openCreate = () => {
+    detailRequest.current++
+    detailController.current?.abort()
+    setDetailLoading(false)
     setEditing(null)
     setForm(emptyForm)
     setFormError('')
     setModalOpen(true)
   }
 
-  const openEdit = (librarian) => {
-    setEditing(librarian)
-    setForm({
-      firstName: librarian.first_name,
-      lastName: librarian.last_name,
-      email: librarian.librarian_email,
-      password: '',
-      confirmPassword: '',
-    })
+  const openEdit = async (librarian) => {
+    detailController.current?.abort()
+    const request = ++detailRequest.current
+    const controller = new AbortController()
+    detailController.current = controller
+    setDetailLoading(true)
+    setEditing(null)
     setFormError('')
-    setModalOpen(true)
+    try {
+      const detail = await getLibrarian(librarian.librarian_id, { signal: controller.signal })
+      if (detailRequest.current !== request || controller.signal.aborted) return
+      if (detail.role !== 'Librarian' || !detail.is_active) throw new Error('This account is not an active Librarian.')
+      setEditing(detail)
+      setForm({
+        firstName: detail.first_name, lastName: detail.last_name, email: detail.email,
+        password: '', confirmPassword: '',
+      })
+      setModalOpen(true)
+    } catch (failure) {
+      if (detailRequest.current === request && failure.name !== 'AbortError') notify(failure.message, 'error')
+    } finally {
+      if (detailRequest.current === request) setDetailLoading(false)
+    }
   }
 
   const closeModal = () => {
     if (saving) return
+    detailRequest.current++
+    detailController.current?.abort()
     setModalOpen(false)
     setEditing(null)
+    setForm(emptyForm)
     setFormError('')
   }
 
@@ -95,35 +179,38 @@ export default function ManageLibrarians() {
     setForm((current) => ({ ...current, [field]: value }))
     if (formError) setFormError('')
   }
-  const saveLibrarian = (operation, message) => {
+  const saveLibrarian = async (operation, message) => {
+    if (writing.current) return
+    writing.current = true
     setFormError('')
     setSaving(true)
     try {
-      operation()
+      await operation()
       notify(message, 'success')
       setModalOpen(false)
       setEditing(null)
-      handleReadLibrarians()
+      setForm(emptyForm)
+      setWriteNotice('Account change saved. Refresh the directory to confirm the latest records.')
+      refreshDirectory()
     } catch (error) {
       setFormError(error.message)
     } finally {
+      writing.current = false
       setSaving(false)
     }
   }
 
-  // Create operation
   const handleCreateLibrarian = () => {
     saveLibrarian(
-      () => createLibrarianRecord(form),
+      () => createLibrarian(form),
       'Librarian account created. They must set a new password on first sign-in.',
     )
   }
 
-  // Update operation
   const handleUpdateLibrarian = () => {
     if (!editing) return
     saveLibrarian(
-      () => updateLibrarianRecord(editing.librarian_id, form),
+      () => updateLibrarian(editing.librarian_id, form),
       form.password
         ? 'Librarian updated. The new password must be changed at their next sign-in.'
         : 'Librarian account updated.',
@@ -135,17 +222,21 @@ export default function ManageLibrarians() {
     else handleCreateLibrarian()
   }
 
-  // Delete operation (temporarily disabled to preserve loan history)
-  const handleDeleteLibrarian = () => {
-    if (!deleteTarget) return
+  const handleDeactivateLibrarian = async () => {
+    if (!deleteTarget || writing.current) return
+    writing.current = true
+    setDeactivating(true)
     try {
-      deleteLibrarianRecord(deleteTarget.librarian_id)
-      notify(`${fullName(deleteTarget)}'s account was removed.`, 'success')
+      await deactivateLibrarian(deleteTarget.librarian_id)
+      notify(`${fullName(deleteTarget)}'s access was revoked.`, 'success')
       setDeleteTarget(null)
-      handleReadLibrarians()
+      setWriteNotice('Account deactivated. Refresh the directory to confirm the latest records.')
+      refreshDirectory()
     } catch (error) {
       notify(error.message, 'error')
-      setDeleteTarget(null)
+    } finally {
+      writing.current = false
+      setDeactivating(false)
     }
   }
 
@@ -154,7 +245,7 @@ export default function ManageLibrarians() {
       <PageHeader
         eyebrow="Administration"
         title="Librarian Accounts"
-        description="Create and edit librarian accounts. Deletion is temporarily unavailable. Superlibrarian accounts are separate and cannot be managed from here."
+        description="Create, edit and deactivate regular Librarian accounts. Superlibrarian accounts are separate and cannot be managed from here."
         actions={
           <Button onClick={openCreate}>
             <UserPlus size={16} />
@@ -165,10 +256,10 @@ export default function ManageLibrarians() {
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {[
-          ['Librarian accounts', librarians.length, Users, 'text-ink'],
-          ['Active', librarians.length - pending, ShieldCheck, 'text-forest-700'],
-          ['Password pending', pending, KeyRound, 'text-brass-700'],
-          ['Loans processed', totalLoans, ShieldCheck, 'text-ink'],
+          ['Active librarian accounts (search)', currentPage ? total : '—', Users, 'text-ink'],
+          ['Loaded active', currentPage ? librarians.length : '—', ShieldCheck, 'text-forest-700'],
+          ['Loaded password pending', currentPage ? pending : '—', KeyRound, 'text-brass-700'],
+          ['Loaded loans processed', currentPage ? processedLoans : '—', ShieldCheck, 'text-ink'],
         ].map(([label, value, Icon, tone]) => (
           <div key={label} className="card flex items-center gap-3 px-4 py-3.5">
             <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-cream-100 text-ink-muted">
@@ -187,14 +278,26 @@ export default function ManageLibrarians() {
       <div className="card p-4 sm:p-5">
         <SearchInput
           value={query}
-          onChange={setQuery}
+          onChange={changeSearch}
+          maxLength={100}
           placeholder="Search by name, email or ID…"
           aria-label="Search librarians"
           className="max-w-xl"
         />
+        <p className="mt-3 text-xs text-ink-faint" aria-live="polite">
+          {loading && !currentPage ? 'Loading librarians…' : `${librarians.length} of ${total} matching active librarians loaded.`}
+        </p>
+        {detailLoading ? <p role="status" className="mt-2 text-xs text-ink-muted">Loading librarian details…</p> : null}
       </div>
 
-      {filtered.length ? (
+      {loadError ? (
+        <div role="alert" className="card p-4 text-sm text-red-700">
+          Could not refresh the directory: {loadError}{' '}
+          <Button variant="secondary" size="sm" onClick={refreshDirectory}>Retry directory load</Button>
+        </div>
+      ) : null}
+      {writeNotice && loadError ? <p role="status" className="text-sm text-ink-muted">{writeNotice} Retrying only reads; do not repeat the account change.</p> : null}
+      {librarians.length ? (
         <>
           <div className="table-wrap hidden md:block">
             <table className="table-base">
@@ -210,7 +313,7 @@ export default function ManageLibrarians() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((librarian) => (
+                {librarians.map((librarian) => (
                   <tr key={librarian.librarian_id}>
                     <td>
                       <div className="flex items-center gap-3">
@@ -223,14 +326,14 @@ export default function ManageLibrarians() {
                         <div className="min-w-0">
                           <p className="font-medium text-ink">{fullName(librarian)}</p>
                           <p className="truncate text-xs text-ink-faint">
-                            {librarian.librarian_email}
+                            {librarian.email}
                           </p>
                         </div>
                       </div>
                     </td>
                     <td className="text-sm">
                       <span className="font-semibold text-ink">
-                        {loanCounts.get(librarian.librarian_id) || 0}
+                         {librarian.processed_loan_count}
                       </span>
                     </td>
                     <td>
@@ -246,6 +349,7 @@ export default function ManageLibrarians() {
                         <button
                           type="button"
                           onClick={() => openEdit(librarian)}
+                          disabled={saving || deactivating}
                           className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-ink-faint transition-colors hover:bg-cream-100 hover:text-ink"
                           aria-label={`Edit ${fullName(librarian)}`}
                           title="Edit account"
@@ -254,10 +358,11 @@ export default function ManageLibrarians() {
                         </button>
                         <button
                           type="button"
-                          disabled
-                          className="flex h-9 w-9 items-center justify-center rounded-lg text-ink-faint disabled:cursor-not-allowed disabled:opacity-55"
-                          aria-label={`Delete ${fullName(librarian)}`}
-                          title="Deletion is temporarily unavailable"
+                          onClick={() => setDeleteTarget(librarian)}
+                          disabled={saving || deactivating}
+                          className="flex h-9 w-9 items-center justify-center rounded-lg text-ink-faint transition-colors hover:bg-cream-100 hover:text-red-700 disabled:cursor-not-allowed disabled:opacity-55"
+                          aria-label={`Deactivate ${fullName(librarian)}`}
+                          title="Deactivate account"
                         >
                           <Trash2 size={15} />
                         </button>
@@ -270,7 +375,7 @@ export default function ManageLibrarians() {
           </div>
 
           <ul className="space-y-3 md:hidden">
-            {filtered.map((librarian) => (
+            {librarians.map((librarian) => (
               <li key={librarian.librarian_id} className="card p-4">
                 <div className="flex items-start gap-3">
                   <Avatar
@@ -280,9 +385,9 @@ export default function ManageLibrarians() {
                   />
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-medium text-ink">{fullName(librarian)}</p>
-                    <p className="truncate text-xs text-ink-faint">{librarian.librarian_email}</p>
+                    <p className="truncate text-xs text-ink-faint">{librarian.email}</p>
                     <p className="mt-1 text-[11px] text-ink-muted">
-                      {loanCounts.get(librarian.librarian_id) || 0} loans processed
+                      {librarian.processed_loan_count} loans processed
                     </p>
                   </div>
                   <Badge tone={librarian.must_change_password ? 'warning' : 'success'}>
@@ -290,20 +395,20 @@ export default function ManageLibrarians() {
                   </Badge>
                 </div>
                 <div className="mt-3 flex gap-2">
-                  <Button size="sm" variant="secondary" onClick={() => openEdit(librarian)}>
+                  <Button size="sm" variant="secondary" onClick={() => openEdit(librarian)} disabled={saving || deactivating}>
                     <Pencil size={13} />
                     Edit
                   </Button>
-                  <Button size="sm" variant="ghost" disabled title="Deletion is temporarily unavailable">
+                  <Button size="sm" variant="ghost" onClick={() => setDeleteTarget(librarian)} disabled={saving || deactivating}>
                     <Trash2 size={13} />
-                    Delete
+                    Deactivate
                   </Button>
                 </div>
               </li>
             ))}
           </ul>
         </>
-      ) : (
+      ) : !loading && !loadError ? (
         <div className="card">
           <EmptyState
             icon={query ? SearchX : Users}
@@ -327,13 +432,19 @@ export default function ManageLibrarians() {
             }
           />
         </div>
-      )}
+      ) : null}
+
+      {currentPage && librarians.length < total ? (
+        <div className="flex justify-center">
+          <Button variant="secondary" onClick={loadMore} loading={moreLoading}>Load more</Button>
+        </div>
+      ) : null}
 
       <div className="flex items-start gap-3 rounded-2xl border border-cream-300 bg-cream-50 p-4 text-sm text-ink-muted">
         <ShieldCheck size={18} className="mt-0.5 shrink-0 text-forest-600" aria-hidden="true" />
         <p>
-          Librarian deletion is temporarily unavailable to preserve loan history. New accounts must
-          replace their initial password on first sign-in.
+          Deactivation revokes account access while historical records are preserved. Reactivation is currently unsupported.
+          New accounts must replace their initial password on first sign-in.
         </p>
       </div>
 
@@ -344,7 +455,7 @@ export default function ManageLibrarians() {
         title={editing ? 'Edit librarian account' : 'Add a librarian'}
         description={
           editing
-            ? `${editing.librarian_email} · created ${formatDate(editing.created_at)}`
+            ? `${editing.email} · created ${formatDate(editing.created_at)}`
             : 'The librarian signs in with this email and initial password, then must choose a new password.'
         }
         footer={
@@ -428,11 +539,12 @@ export default function ManageLibrarians() {
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        onClose={() => setDeleteTarget(null)}
-        onConfirm={handleDeleteLibrarian}
-        title={deleteTarget ? `Delete ${fullName(deleteTarget)}?` : 'Delete this account?'}
-        description="Librarian deletion is temporarily unavailable to preserve historical loan records."
-        confirmLabel="Delete account"
+        onClose={() => { if (!deactivating) setDeleteTarget(null) }}
+        onConfirm={handleDeactivateLibrarian}
+        title={deleteTarget ? `Deactivate ${fullName(deleteTarget)}?` : 'Deactivate this account?'}
+        description="Deactivation revokes account access and active sessions; historical records are preserved. Reactivation is currently unsupported."
+        confirmLabel="Deactivate account"
+        loading={deactivating}
         tone="danger"
       />
     </div>
