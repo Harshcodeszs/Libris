@@ -4,8 +4,6 @@ export const BRAND = {
   library: 'Libris College Library',
 }
 
-export const STORAGE_KEY = 'libris.db.v1'
-
 export const ROLE = {
   STUDENT: 'student',
   LIBRARIAN: 'librarian',
@@ -17,12 +15,6 @@ export const ROLE_LABEL = {
   librarian: 'Librarian',
   superlibrarian: 'Super Librarian',
 }
-
-export const LOAN_PERIOD_DAYS = 14
-export const FINE_PER_DAY = 5
-export const DEFAULT_MAX_LOAN = 5
-// Flip to false if you would rather let students with unpaid fines borrow anyway.
-export const BLOCK_BORROW_ON_UNPAID_FINES = true
 
 export const BOOK_STATUS = {
   AVAILABLE: 'Available',

@@ -8,6 +8,8 @@ import {
   SlidersHorizontal,
 } from 'lucide-react'
 import { listBooks } from '../../lib/bookRequests'
+import { requestBorrow } from '../../lib/borrowRequests'
+import { useToast } from '../../context/ToastContext'
 import { BOOK_STATUS, BOOK_STATUSES, CATEGORIES } from '../../lib/constants'
 import Button from '../../components/ui/Button'
 import Badge, { statusTone } from '../../components/ui/Badge'
@@ -18,6 +20,7 @@ import EmptyState from '../../components/ui/EmptyState'
 import BookCover from '../../components/books/BookCover'
 
 export default function Catalog() {
+  const { notify } = useToast()
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('all')
   const [status, setStatus] = useState('all')
@@ -28,6 +31,9 @@ export default function Catalog() {
   const [error, setError] = useState('')
   const generation = useRef(0)
   const pageBusy = useRef(false)
+  const writing = useRef(false)
+  const [requestingId, setRequestingId] = useState(null)
+  const [requestedIds, setRequestedIds] = useState(() => new Set())
   const key = JSON.stringify([query.trim().slice(0, 100), category, status])
   const current = page.key === key ? page : { key, items: [], total: 0, catalogTotal: 0, available: 0 }
   const filtered = current.items
@@ -85,6 +91,25 @@ export default function Catalog() {
 
   const hasFilters = query.trim() || category !== 'all' || status !== 'all'
 
+  async function requestCopy(bookId) {
+    if (writing.current) return
+    writing.current = true
+    setRequestingId(bookId)
+    try {
+      await requestBorrow(bookId)
+      setRequestedIds((previous) => new Set(previous).add(bookId))
+      notify('Request sent. Track its status in Borrowing History.', 'success')
+      setRetry((value) => value + 1) // Read fresh availability after a mutation.
+    } catch (failure) {
+      if (failure.status === 0) setRequestedIds((previous) => new Set(previous).add(bookId))
+      notify(failure.message, 'error')
+      setRetry((value) => value + 1) // A network failure may hide a successful write.
+    } finally {
+      writing.current = false
+      setRequestingId(null)
+    }
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -93,7 +118,7 @@ export default function Catalog() {
         description={showLoading ? 'Each listing is a single physical copy.' : `${current.catalogTotal} copies in the collection, ${current.available} available right now. Each listing is a single physical copy.`}
         actions={
           <div className="rounded-xl border border-cream-300 bg-white px-3.5 py-2 text-xs text-ink-muted shadow-sm">
-            Borrowing requests are coming in Phase 6.
+             Requests are reviewed by the library desk. Pending requests do not reserve copies.
           </div>
         }
       />
@@ -203,13 +228,10 @@ export default function Catalog() {
                       <ArrowUpRight size={12} />
                     </Link>
 
-                    <Button
-                      size="sm"
-                      disabled
-                      title="Borrowing requests will be available in Phase 6."
-                    >
-                      {unavailable ? 'Unavailable' : 'Borrowing soon'}
-                    </Button>
+                     <Button size="sm" disabled={unavailable || requestingId !== null || requestedIds.has(book.book_id)}
+                       loading={requestingId === book.book_id} onClick={() => requestCopy(book.book_id)}>
+                       {unavailable ? 'Unavailable' : requestedIds.has(book.book_id) ? 'Check history' : 'Request copy'}
+                     </Button>
                   </div>
                 </div>
               </article>
@@ -262,7 +284,7 @@ export default function Catalog() {
       ) : null}
       <div className="flex items-start gap-3 rounded-2xl border border-cream-300 bg-cream-50 p-4 text-sm text-ink-muted">
         <BookOpen size={18} className="mt-0.5 shrink-0 text-forest-600" aria-hidden="true" />
-        <p>Browse available copies now. Borrowing requests will be available in Phase 6.</p>
+         <p>Request an available copy and track your request in Borrowing History. The 14-day loan begins only when staff approve it.</p>
       </div>
     </div>
   )

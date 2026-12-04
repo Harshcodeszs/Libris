@@ -32,6 +32,21 @@ export function AuthProvider({ children }) {
     }
   }, [])
 
+  // Keep the current screen mounted while reconciling a successful profile write.
+  const refreshProfile = useCallback(async () => {
+    const request = ++generation.current
+    try {
+      const user = await authApi.loadUser()
+      if (generation.current === request) dispatch({ type: 'full', user })
+      return user
+    } catch (error) {
+      if (generation.current === request && (error.status === 401 || error.status === 403)) {
+        dispatch({ type: 'anonymous' })
+      }
+      throw error
+    }
+  }, [])
+
   useEffect(() => {
     refresh()
     const onFocus = () => {
@@ -97,10 +112,11 @@ export function AuthProvider({ children }) {
       signIn,
       signOut,
       refresh,
+      refreshProfile,
       isAuthenticated: state.status === 'full',
       home: user ? ROLE_HOME[user.role] : '/login',
     }),
-    [state, user, advance, signIn, signOut, refresh],
+    [state, user, advance, signIn, signOut, refresh, refreshProfile],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

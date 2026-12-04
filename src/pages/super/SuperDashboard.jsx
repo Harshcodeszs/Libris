@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   ArrowRight,
@@ -14,8 +14,9 @@ import {
   Users,
 } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
-import { getLibrarianWorkload, getOverviewStats } from '../../lib/stats'
-import { formatDate, fullName, peso } from '../../lib/format'
+import { loadSuperDashboard } from '../../lib/dashboardRequests'
+import { pesoFine } from '../../lib/fineMoney'
+import { formatDate, fullName } from '../../lib/format'
 import PageHeader from '../../components/ui/PageHeader'
 import StatCard from '../../components/ui/StatCard'
 import Button from '../../components/ui/Button'
@@ -25,10 +26,21 @@ import EmptyState from '../../components/ui/EmptyState'
 
 export default function SuperDashboard() {
   const { user } = useAuth()
-  const stats = useMemo(() => getOverviewStats(), [])
-  const workload = useMemo(() => getLibrarianWorkload(), [])
-  const pendingSetup = workload.filter((item) => item.librarian.must_change_password).length
-  const maxLoans = Math.max(...workload.map((item) => item.loans), 1)
+  const [stats, setStats] = useState(null)
+  const [retry, setRetry] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
+    setStats(null)
+    loadSuperDashboard(controller.signal).then((result) => {
+      if (!controller.signal.aborted) setStats(result)
+    })
+    return () => controller.abort()
+  }, [user.id, retry])
+  const workload = stats?.workload
+  const pendingSetup = stats?.pendingSetup
+  const maxLoans = Math.max(...(workload || []).map((item) => item.processed_loan_count), 1)
+  const shown = (value) => value ?? '—'
+  const money = (value) => value == null ? '—' : pesoFine(value)
 
   const hour = new Date().getHours()
   const greeting = hour < 12 ? 'Good Morning' : hour < 18 ? 'Good Afternoon' : 'Good Evening '
@@ -53,6 +65,12 @@ export default function SuperDashboard() {
           </>
         }
       />
+      {!stats || Object.values(stats).some((value) => value === null) ? (
+        <div role="alert" className="card flex items-center justify-between gap-3 p-4 text-sm text-ink-muted">
+          <span>{stats ? 'Some dashboard data is unavailable. Unknown figures are shown as —.' : 'Loading dashboard…'}</span>
+          {stats ? <Button size="sm" variant="secondary" onClick={() => setRetry((n) => n + 1)}>Retry</Button> : null}
+        </div>
+      ) : null}
 
       {pendingSetup > 0 ? (
         <div className="flex flex-col gap-3 rounded-2xl border border-brass-200 bg-brass-50 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
@@ -79,33 +97,33 @@ export default function SuperDashboard() {
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label="Librarian accounts"
-          value={stats.librarians}
-          hint={pendingSetup ? `${pendingSetup} awaiting password change` : 'All passwords set'}
+          value={shown(stats?.librarians)}
+          hint={pendingSetup == null ? 'Account status unavailable' : pendingSetup ? `${pendingSetup} awaiting password change` : 'All passwords set'}
           icon={ShieldCheck}
           tone="brass"
         />
         <StatCard
           label="Registered students"
-          value={stats.students}
-          hint="Gmail-confirmed borrowers"
+          value={shown(stats?.students)}
+          hint="Active registered borrowers"
           icon={Users}
         />
         <StatCard
           label="Book copies"
-          value={stats.books}
-          hint={`${stats.available} available · ${stats.borrowed} on loan`}
+          value={shown(stats?.books)}
+          hint={`${shown(stats?.available)} available · ${shown(stats?.borrowed)} marked borrowed`}
           icon={Library}
         />
         <StatCard
           label="Active loans"
-          value={stats.activeLoans}
+          value={shown(stats?.activeLoans)}
           hint={
-            stats.pendingRequests
+            stats?.pendingRequests == null ? 'Requests unavailable' : stats.pendingRequests
               ? `${stats.pendingRequests} ${stats.pendingRequests === 1 ? 'request' : 'requests'} pending`
-              : `${stats.overdueLoans} overdue right now`
+              : `${shown(stats?.overdueLoans)} overdue right now`
           }
           icon={BookMarked}
-          tone={stats.overdueLoans ? 'red' : 'forest'}
+          tone={stats?.overdueLoans ? 'red' : 'forest'}
         />
       </div>
 
@@ -127,43 +145,43 @@ export default function SuperDashboard() {
             </Link>
           </div>
 
-          {workload.length ? (
+          {workload?.length ? (
             <ul className="divide-y divide-cream-200">
-              {workload.map((item) => (
-                <li key={item.librarian.librarian_id} className="flex items-center gap-3 px-5 py-3.5">
+              {workload.slice(0, 5).map((item) => (
+                <li key={item.librarian_id} className="flex items-center gap-3 px-5 py-3.5">
                   <Avatar
-                    firstName={item.librarian.first_name}
-                    lastName={item.librarian.last_name}
+                     firstName={item.first_name}
+                     lastName={item.last_name}
                     role="librarian"
                     size="sm"
                   />
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-medium text-ink">
-                      {fullName(item.librarian)}
+                       {fullName(item)}
                     </p>
                     <p className="truncate text-xs text-ink-faint">
-                      {item.librarian.librarian_email}
+                       {item.email}
                     </p>
                     <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-cream-200">
                       <div
                         className="h-full rounded-full bg-brass-500"
-                        style={{ width: `${Math.max(4, (item.loans / maxLoans) * 100)}%` }}
+                         style={{ width: `${Math.max(4, (item.processed_loan_count / maxLoans) * 100)}%` }}
                       />
                     </div>
                   </div>
                   <div className="shrink-0 text-right">
-                    <p className="text-xs font-semibold text-ink">{item.loans} loans</p>
+                     <p className="text-xs font-semibold text-ink">{item.processed_loan_count} loans</p>
                     <Badge
-                      tone={item.librarian.must_change_password ? 'warning' : 'success'}
+                       tone={item.must_change_password ? 'warning' : 'success'}
                       className="mt-1"
                     >
-                      {item.librarian.must_change_password ? 'Initial password' : 'Active'}
+                       {item.must_change_password ? 'Initial password' : 'Active'}
                     </Badge>
                   </div>
                 </li>
               ))}
             </ul>
-          ) : (
+          ) : workload ? (
             <EmptyState
               icon={Users}
               title="No librarian accounts"
@@ -175,7 +193,7 @@ export default function SuperDashboard() {
                 </Button>
               }
             />
-          )}
+          ) : <p className="p-5 text-sm text-ink-muted">Librarian directory unavailable. Retry the read.</p>}
 
           <div className="border-t border-cream-200 bg-cream-50 px-5 py-3">
             <Link
@@ -200,12 +218,12 @@ export default function SuperDashboard() {
                 '/requests',
                 Inbox,
                 'Borrow requests',
-                `${stats.pendingRequests} awaiting approval`,
+                 `${shown(stats?.pendingRequests)} awaiting approval`,
               ],
-              ['/books', Library, 'Catalog', `${stats.books} copies · ${stats.damaged} off the shelf`],
-              ['/loans', BookOpen, 'Borrow & return', `${stats.activeLoans} active loans`],
-              ['/students', Users, 'Students', `${stats.students} registered borrowers`],
-              ['/fines', CircleDollarSign, 'Fines', `${peso(stats.unpaidFinesTotal)} outstanding`],
+               ['/books', Library, 'Catalog', `${shown(stats?.books)} copies · ${shown(stats?.damaged)} damaged`],
+               ['/loans', BookOpen, 'Borrow & return', `${shown(stats?.activeLoans)} active loans`],
+               ['/students', Users, 'Students', `${shown(stats?.students)} active registered borrowers`],
+               ['/fines', CircleDollarSign, 'Fines', `${money(stats?.unpaidFinesTotal)} outstanding`],
             ].map(([to, Icon, title, hint]) => (
               <Link
                 key={to}

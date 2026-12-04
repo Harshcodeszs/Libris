@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   AlertTriangle,
@@ -8,17 +8,8 @@ import {
   ShieldCheck,
   Wallet,
 } from 'lucide-react'
-import { useAuth } from '../../context/AuthContext'
-import { getBorrow, getBook } from '../../lib/db'
-import {
-  activeBorrowsFor,
-  finesForStudent,
-  isOverdue,
-  overdueDays,
-  overdueFineEstimate,
-} from '../../lib/rules'
-import { FINE_STATUS } from '../../lib/constants'
-import { formatDate, peso } from '../../lib/format'
+import { listMyFines, listMyEstimates } from '../../lib/fineRequests'
+import { fineDate, pesoFine } from '../../lib/fineMoney'
 import PageHeader from '../../components/ui/PageHeader'
 import Tabs from '../../components/ui/Tabs'
 import Badge from '../../components/ui/Badge'
@@ -26,49 +17,72 @@ import Button from '../../components/ui/Button'
 import EmptyState from '../../components/ui/EmptyState'
 
 export default function MyFines() {
-  const { user } = useAuth()
   const [tab, setTab] = useState('all')
-
-  const data = useMemo(() => {
-    const fines = finesForStudent(user.id).map((fine) => {
-      const borrow = fine.borrow_id ? getBorrow(fine.borrow_id) : null
-      const book = borrow ? getBook(borrow.book_id) : null
-      return { ...fine, borrow, book }
-    })
-    const active = activeBorrowsFor(user.id)
-    const overdue = active.filter(isOverdue)
-
-    const totals = {
-      outstanding: fines
-        .filter((fine) => fine.status === FINE_STATUS.UNPAID)
-        .reduce((sum, fine) => sum + Number(fine.amount), 0),
-      paid: fines
-        .filter((fine) => fine.status === FINE_STATUS.PAID)
-        .reduce((sum, fine) => sum + Number(fine.amount), 0),
-      waived: fines
-        .filter((fine) => fine.status === FINE_STATUS.WAIVED)
-        .reduce((sum, fine) => sum + Number(fine.amount), 0),
-      accruing: overdue.reduce((sum, borrow) => sum + overdueFineEstimate(borrow), 0),
+  const [page, setPage] = useState(null)
+  const [estimatePage, setEstimatePage] = useState(null)
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [more, setMore] = useState(false)
+  const [estimateMore, setEstimateMore] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const generation = useRef(0)
+  const busy = useRef(false)
+  const estimateBusy = useRef(false)
+  useEffect(() => {
+    const request = ++generation.current
+    const controller = new AbortController()
+    setLoading(true)
+    setError('')
+    setPage(null)
+    setEstimatePage(null)
+    Promise.all([
+      listMyFines({ status: tab === 'all' ? undefined : tab, signal: controller.signal }),
+      listMyEstimates({ signal: controller.signal }),
+    ]).then(([fines, estimates]) => {
+      if (generation.current === request) { setPage(fines); setEstimatePage(estimates) }
+    }).catch((failure) => {
+      if (generation.current === request && failure.name !== 'AbortError') setError(failure.message)
+    }).finally(() => { if (generation.current === request) setLoading(false) })
+    return () => { generation.current++; controller.abort() }
+  }, [tab, retry])
+  const visible = page?.items || []
+  const overdue = estimatePage?.items || []
+  const counts = page?.recorded_totals || {}
+  async function loadMore(estimates = false) {
+    const current = estimates ? estimatePage : page
+    const lock = estimates ? estimateBusy : busy
+    if (!current || lock.current || current.items.length >= current.total) return
+    lock.current = true
+    const request = generation.current
+    if (estimates) setEstimateMore(true)
+    else setMore(true)
+    try {
+      const next = estimates
+        ? await listMyEstimates({ offset: current.items.length })
+        : await listMyFines({ status: tab === 'all' ? undefined : tab, offset: current.items.length })
+      if (request === generation.current) {
+        const update = (old) => old ? { ...next, items: [...old.items, ...next.items] } : null
+        if (estimates) setEstimatePage(update)
+        else setPage(update)
+        setError('')
+      }
+    } catch (failure) {
+      if (request === generation.current) setError(failure.message)
+    } finally {
+      lock.current = false
+      if (request === generation.current) {
+        if (estimates) setEstimateMore(false)
+        else setMore(false)
+      }
     }
-
-    return { fines, overdue, totals }
-  }, [user.id])
-
-  const counts = {
-    all: data.fines.length,
-    unpaid: data.fines.filter((fine) => fine.status === FINE_STATUS.UNPAID).length,
-    paid: data.fines.filter((fine) => fine.status === FINE_STATUS.PAID).length,
-    waived: data.fines.filter((fine) => fine.status === FINE_STATUS.WAIVED).length,
   }
-
-  const visible = data.fines.filter((fine) => tab === 'all' || fine.status === tab)
 
   return (
     <div className="space-y-6">
       <PageHeader
         eyebrow="My fines"
         title="Fines and Payments"
-        description="Fines are issued by library staff. Outstanding balances block new borrowing until settled at the desk."
+        description="Recorded unpaid fines and active overdue loans block new borrowing. Staff record payments at the desk."
         actions={
           <Button as={Link} to="/loans" variant="secondary">
             <Clock size={16} />
@@ -84,10 +98,10 @@ export default function MyFines() {
             <p className="text-[10px] font-semibold uppercase tracking-wider">Outstanding</p>
           </div>
           <p className="mt-2 font-display text-2xl font-semibold text-ink">
-            {peso(data.totals.outstanding)}
+            {page ? pesoFine(counts.unpaid) : '—'}
           </p>
           <p className="mt-1 text-xs text-ink-faint">
-            {counts.unpaid} unpaid {counts.unpaid === 1 ? 'fine' : 'fines'}
+            {page ? counts.unpaid_count : '—'} unpaid fines
           </p>
         </div>
 
@@ -97,10 +111,10 @@ export default function MyFines() {
             <p className="text-[10px] font-semibold uppercase tracking-wider">Paid</p>
           </div>
           <p className="mt-2 font-display text-2xl font-semibold text-ink">
-            {peso(data.totals.paid)}
+            {page ? pesoFine(counts.paid) : '—'}
           </p>
           <p className="mt-1 text-xs text-ink-faint">
-            {counts.paid} settled {counts.paid === 1 ? 'payment' : 'payments'}
+            {page ? counts.paid_count : '—'} settled payments
           </p>
         </div>
 
@@ -110,10 +124,10 @@ export default function MyFines() {
             <p className="text-[10px] font-semibold uppercase tracking-wider">Waived</p>
           </div>
           <p className="mt-2 font-display text-2xl font-semibold text-ink">
-            {peso(data.totals.waived)}
+            {page ? pesoFine(counts.waived) : '—'}
           </p>
           <p className="mt-1 text-xs text-ink-faint">
-            {counts.waived} waived {counts.waived === 1 ? 'charge' : 'charges'}
+            {page ? counts.waived_count : '—'} waived charges
           </p>
         </div>
 
@@ -123,15 +137,15 @@ export default function MyFines() {
             <p className="text-[10px] font-semibold uppercase tracking-wider">Accruing now</p>
           </div>
           <p className="mt-2 font-display text-2xl font-semibold text-ink">
-            {peso(data.totals.accruing)}
+            {estimatePage ? pesoFine(estimatePage.estimated_total) : '—'}
           </p>
           <p className="mt-1 text-xs text-ink-faint">
-            {data.overdue.length} overdue {data.overdue.length === 1 ? 'loan' : 'loans'}
+            {estimatePage?.total ?? '—'} estimated loans · as of {fineDate(estimatePage?.as_of_date)}
           </p>
         </div>
       </div>
 
-      {data.overdue.length ? (
+      {overdue.length ? (
         <section className="rounded-2xl border border-red-200 bg-red-50 p-4 sm:p-5">
           <div className="flex items-start gap-3">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white text-red-600 ring-1 ring-inset ring-red-200">
@@ -140,30 +154,31 @@ export default function MyFines() {
             <div className="min-w-0 flex-1">
               <p className="text-sm font-semibold text-red-900">Overdue charges are still growing</p>
               <p className="mt-0.5 text-xs leading-relaxed text-red-700/80">
-                These loans are not final fines yet. Return the books to stop the ₱5-per-day charge.
+                 These are estimates as of {fineDate(estimatePage?.as_of_date)}, not recorded fines. Return the books to stop further accrual.
               </p>
               <ul className="mt-3 space-y-1.5">
-                {data.overdue.map((borrow) => {
-                  const book = getBook(borrow.book_id)
-                  return (
-                    <li
-                      key={borrow.borrow_id}
+                 {overdue.map((estimate) => (
+                     <li
+                       key={estimate.borrow.borrow_id}
                       className="flex flex-wrap items-center justify-between gap-2 text-xs"
                     >
                       <span className="font-medium text-red-900">
-                        {book?.title || 'Removed title'}
+                         {estimate.book?.title || 'Removed title'}
                       </span>
                       <span className="text-red-700">
-                        {overdueDays(borrow)} days late · est. {peso(overdueFineEstimate(borrow))}
+                         {estimate.days_late} days late · est. {pesoFine(estimate.estimated_amount)}
                       </span>
                     </li>
-                  )
-                })}
+                 ))}
               </ul>
             </div>
           </div>
         </section>
       ) : null}
+      <p className="text-xs text-ink-muted">Estimates omit active loans with any existing recorded Overdue fine, even one paid or waived. This does not change borrowing restrictions.</p>
+      {loading ? <p role="status">Loading fines and estimates…</p> : null}
+      {error ? <p role="alert">Could not load fine information: {error}{' '}<Button size="sm" variant="secondary" onClick={() => setRetry((n) => n + 1)}>Retry reads</Button></p> : null}
+      {estimatePage && overdue.length < estimatePage.total ? <Button variant="secondary" loading={estimateMore} onClick={() => loadMore(true)}>Load more estimates</Button> : null}
 
       <div className="card overflow-hidden">
         <Tabs
@@ -171,13 +186,14 @@ export default function MyFines() {
           value={tab}
           onChange={setTab}
           items={[
-            { key: 'all', label: 'All', count: counts.all },
-            { key: 'unpaid', label: 'Unpaid', count: counts.unpaid },
-            { key: 'paid', label: 'Paid', count: counts.paid },
-            { key: 'waived', label: 'Waived', count: counts.waived },
+            { key: 'all', label: 'All', count: page ? counts.unpaid_count + counts.paid_count + counts.waived_count : undefined },
+            { key: 'unpaid', label: 'Unpaid', count: counts.unpaid_count },
+            { key: 'paid', label: 'Paid', count: counts.paid_count },
+            { key: 'waived', label: 'Waived', count: counts.waived_count },
           ]}
         />
 
+        {page ? <p className="px-4 py-2 text-xs text-ink-faint">{visible.length} of {page.total} matching recorded fines loaded.</p> : null}
         {visible.length ? (
           <>
             <div className="hidden md:block">
@@ -189,7 +205,7 @@ export default function MyFines() {
                     <th scope="col">Amount</th>
                     <th scope="col">Issued</th>
                     <th scope="col">Status</th>
-                    <th scope="col">Paid on</th>
+                     <th scope="col">Settled on</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -204,7 +220,7 @@ export default function MyFines() {
                         </div>
                       </td>
                       <td>
-                        {fine.book ? (
+                        {fine.book && !fine.book.is_deleted ? (
                           <Link
                             to={`/catalog/${fine.book.book_id}`}
                             className="max-w-[18rem] truncate text-ink-soft underline-offset-4 hover:text-forest-800 hover:underline"
@@ -212,11 +228,11 @@ export default function MyFines() {
                             {fine.book.title}
                           </Link>
                         ) : (
-                          <span className="text-ink-faint">Library charge</span>
+                          <span className="text-ink-faint">{fine.book?.title || 'Library charge'}</span>
                         )}
                       </td>
-                      <td className="whitespace-nowrap font-semibold text-ink">{peso(fine.amount)}</td>
-                      <td className="whitespace-nowrap text-xs">{formatDate(fine.issued_date)}</td>
+                      <td className="whitespace-nowrap font-semibold text-ink">{pesoFine(fine.amount)}</td>
+                      <td className="whitespace-nowrap text-xs">{fineDate(fine.issued_date)}</td>
                       <td>
                         <Badge
                           tone={
@@ -231,7 +247,7 @@ export default function MyFines() {
                         </Badge>
                       </td>
                       <td className="whitespace-nowrap text-xs">
-                        {fine.paid_date ? formatDate(fine.paid_date) : '—'}
+                        {fineDate(fine.paid_date || fine.waived_date)}
                       </td>
                     </tr>
                   ))}
@@ -250,7 +266,7 @@ export default function MyFines() {
                       <div>
                         <p className="text-sm font-semibold text-ink">{fine.reason}</p>
                         <p className="text-[11px] text-ink-faint">
-                          Issued {formatDate(fine.issued_date, 'MMM d, yyyy')}
+                           Issued {fineDate(fine.issued_date)}
                         </p>
                       </div>
                     </div>
@@ -274,13 +290,13 @@ export default function MyFines() {
                         {fine.book?.title || 'Library charge'}
                       </p>
                     </div>
-                    <p className="font-display text-xl font-semibold text-ink">{peso(fine.amount)}</p>
+                     <p className="font-display text-xl font-semibold text-ink">{pesoFine(fine.amount)}</p>
                   </div>
                 </li>
               ))}
             </ul>
           </>
-        ) : (
+        ) : !loading && !error && page ? (
           <EmptyState
             icon={ReceiptText}
             title={tab === 'unpaid' ? 'No unpaid fines' : 'Nothing here'}
@@ -290,8 +306,9 @@ export default function MyFines() {
                 : `You have no ${tab === 'all' ? '' : `${tab} `}fines on record.`
             }
           />
-        )}
+        ) : null}
       </div>
+      {page && visible.length < page.total ? <Button variant="secondary" loading={more} onClick={() => loadMore()}>Load more recorded fines</Button> : null}
 
       <div className="flex items-start gap-3 rounded-2xl border border-cream-300 bg-cream-50 p-4 text-sm text-ink-muted">
         <HandCoins size={18} className="mt-0.5 shrink-0 text-brass-600" aria-hidden="true" />

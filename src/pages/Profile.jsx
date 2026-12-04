@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   BookMarked,
@@ -11,21 +12,98 @@ import {
 import { useAuth } from '../context/AuthContext'
 import { ROLE, ROLE_LABEL } from '../lib/constants'
 import { formatDate, peso } from '../lib/format'
+import { updateMyStudent, validateStudentProfile } from '../lib/studentRequests'
 import PageHeader from '../components/ui/PageHeader'
 import Avatar from '../components/ui/Avatar'
 import Badge from '../components/ui/Badge'
 import Button from '../components/ui/Button'
 import Input from '../components/ui/Input'
 
+export async function refreshSavedProfile(refreshProfile) {
+  try {
+    const updated = await refreshProfile()
+    if (!updated) throw new Error('Could not refresh your profile')
+    return { refreshed: true }
+  } catch (failure) {
+    return { refreshed: false, error: failure.message }
+  }
+}
+
+export async function submitStudentProfile(form, refreshProfile, onSaved = () => {}) {
+  const values = validateStudentProfile(form)
+  await updateMyStudent(values)
+  onSaved()
+  return refreshSavedProfile(refreshProfile)
+}
+
 export default function Profile() {
-  const { user } = useAuth()
+  const { user, refreshProfile } = useAuth()
+  const isStudent = user.role === ROLE.STUDENT
+  const [form, setForm] = useState({
+    first_name: user.firstName, last_name: user.lastName, contact_number: user.contactNumber || '',
+  })
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [needsRefresh, setNeedsRefresh] = useState(false)
+  const busy = useRef(false)
+  const refreshing = useRef(false)
+
+  useEffect(() => {
+    if (!needsRefresh && !busy.current) {
+      setForm({ first_name: user.firstName, last_name: user.lastName, contact_number: user.contactNumber || '' })
+    }
+  }, [user, needsRefresh])
+
+  function applyRefreshResult(result) {
+    if (result.refreshed) {
+      setNeedsRefresh(false)
+      setNotice('Profile updated.')
+      setError('')
+    } else {
+      setNeedsRefresh(true)
+      setError(`Changes were saved, but your profile could not be refreshed: ${result.error}. Retry refresh; do not save again.`)
+    }
+  }
+
+  async function syncProfile() {
+    if (refreshing.current) return
+    refreshing.current = true
+    try {
+      applyRefreshResult(await refreshSavedProfile(refreshProfile))
+    } finally {
+      refreshing.current = false
+    }
+  }
+
+  async function saveProfile(event) {
+    event.preventDefault()
+    if (!isStudent || busy.current || needsRefresh) return
+    setError('')
+    setNotice('')
+    busy.current = true
+    setSaving(true)
+    try {
+      const result = await submitStudentProfile(form, refreshProfile, () => {
+        refreshing.current = true
+        setNeedsRefresh(true)
+      })
+      applyRefreshResult(result)
+    } catch (failure) {
+      setError(failure.status === 422 ? 'Check your names and 11-digit mobile number.' : `Could not save your profile: ${failure.message}`)
+    } finally {
+      busy.current = false
+      refreshing.current = false
+      setSaving(false)
+    }
+  }
 
   return (
     <div className="space-y-6">
       <PageHeader
         eyebrow="Account"
         title="Profile and Settings"
-        description="Your identity is connected to the backend. Personal details are read-only during authentication integration."
+        description={isStudent ? 'Your personal details are connected to the backend.' : 'Your identity is connected to the backend. Staff details are read-only here.'}
       />
 
       <div className="grid gap-6 lg:grid-cols-[0.85fr_1.4fr]">
@@ -152,21 +230,23 @@ export default function Profile() {
               <h2 className="section-title">Personal details</h2>
             </div>
             <p className="mt-1 text-sm text-ink-muted">
-              These details come from your backend profile. Profile editing is unavailable during this phase.
+              {isStudent ? 'Update your name and mobile number. Your email stays the same.' : 'These details come from your backend profile. Staff profile editing is unavailable here.'}
             </p>
 
-            <div className="mt-5 space-y-4">
+            <form className="mt-5 space-y-4" onSubmit={saveProfile}>
               <div className="grid gap-4 sm:grid-cols-2">
                 <Input
                   label="First name"
-                  value={user.firstName}
-                  disabled
+                  value={isStudent ? form.first_name : user.firstName}
+                  onChange={isStudent ? (event) => setForm((old) => ({ ...old, first_name: event.target.value })) : undefined}
+                  disabled={!isStudent || saving || needsRefresh}
                   required
                 />
                 <Input
                   label="Last name"
-                  value={user.lastName}
-                  disabled
+                  value={isStudent ? form.last_name : user.lastName}
+                  onChange={isStudent ? (event) => setForm((old) => ({ ...old, last_name: event.target.value })) : undefined}
+                  disabled={!isStudent || saving || needsRefresh}
                   required
                 />
               </div>
@@ -183,14 +263,22 @@ export default function Profile() {
                 <Input
                   label="Contact number"
                   type="tel"
-                  value={user.contactNumber}
-                  disabled
+                  value={form.contact_number}
+                  onChange={(event) => setForm((old) => ({ ...old, contact_number: event.target.value }))}
+                  disabled={saving || needsRefresh}
                   hint="11-digit mobile number used by the library desk."
                   required
                 />
               ) : null}
 
-            </div>
+              {error ? <p role="alert" className="error-text">{error}</p> : null}
+              {notice ? <p role="status" className="text-sm text-forest-700">{notice}</p> : null}
+              {isStudent && needsRefresh ? (
+                <Button onClick={syncProfile} type="button" variant="secondary">Retry profile refresh</Button>
+              ) : isStudent ? (
+                <Button type="submit" loading={saving}>Save changes</Button>
+              ) : null}
+            </form>
           </section>
 
           <section className="rounded-2xl border border-cream-300 bg-cream-50 p-5 sm:p-6">
@@ -201,8 +289,8 @@ export default function Profile() {
               <div className="min-w-0 flex-1">
                 <h2 className="font-display text-lg font-semibold text-ink">Local data</h2>
                 <p className="mt-1 text-sm leading-relaxed text-ink-muted">
-                  Domain records displayed elsewhere are browser-local data and are not connected to your backend account.
-                  Local data controls are unavailable while integration is in progress.
+                  Some library screens still use browser-local data and remain paused while integration is in progress.
+                  Local data controls are unavailable here.
                 </p>
                 <Button
                   variant="secondary"

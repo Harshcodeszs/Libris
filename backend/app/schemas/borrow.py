@@ -1,6 +1,6 @@
 """Borrowing history with narrow role-specific related-entity projections."""
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -68,6 +68,12 @@ class StaffBorrowPage(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class StaffOverdueSummary(BaseModel):
+    total: int
+    as_of_date: date
+    items: list[StaffBorrowRead]
 
 
 class BorrowRequestIn(BaseModel):

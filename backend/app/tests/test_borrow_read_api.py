@@ -48,7 +48,7 @@ def sign_in_as(role, scope="full"):
     )
 
 
-@pytest.mark.parametrize("path", ["/borrows/mine", "/borrows", "/borrows/123"])
+@pytest.mark.parametrize("path", ["/borrows/mine", "/borrows", "/borrows/123", "/borrows/overdue-summary"])
 def test_borrow_reads_require_authentication(client, path):
     assert client.get(path).status_code == 401
 
@@ -62,10 +62,34 @@ def test_staff_cannot_access_student_mine(client, role):
 def test_students_cannot_list_staff_borrows(client):
     app.dependency_overrides[current_principal] = lambda: sign_in_as("Student")
     assert client.get("/borrows").status_code == 403
+    assert client.get("/borrows/overdue-summary").status_code == 403
+
+
+@pytest.mark.parametrize("role", ["Librarian", "Superlibrarian"])
+def test_staff_overdue_summary_is_read_only_and_uses_a_real_count(client, role):
+    class Database:
+        def scalar(self, statement):
+            sql = str(statement)
+            assert "borrow.status" in sql
+            assert "due_date" in sql and "timezone" in sql
+            return 7
+
+        def execute(self, statement):
+            sql = str(statement)
+            assert "LIMIT" in sql.upper()
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: []))
+
+    app.dependency_overrides[get_db] = lambda: Database()
+    app.dependency_overrides[current_principal] = lambda: sign_in_as(role)
+    assert client.get("/borrows/overdue-summary").json() == {
+        "total": 7, "items": [], "as_of_date": __import__("datetime").datetime.now(
+            __import__("zoneinfo").ZoneInfo("Asia/Manila")
+        ).date().isoformat(),
+    }
 
 
 @pytest.mark.parametrize("scope", ["mfa_pending", "password_change", "mfa_enroll"])
-@pytest.mark.parametrize("path", ["/borrows/mine", "/borrows", "/borrows/123"])
+@pytest.mark.parametrize("path", ["/borrows/mine", "/borrows", "/borrows/123", "/borrows/overdue-summary"])
 def test_incomplete_sessions_cannot_read_borrows(client, path, scope):
     role = "Student" if path == "/borrows/mine" else "Librarian"
     app.dependency_overrides[current_principal] = lambda: sign_in_as(role, scope)
@@ -81,11 +105,35 @@ def test_staff_gets_empty_directory(client):
 
 @pytest.mark.parametrize("query", [
     "status=missing", "limit=0", "limit=101", "offset=-1",
-    "q=" + "a" * 101, "student_id=abc",
+    "q=" + "a" * 101, "student_id=abc", "book_id=abc", "book_id=0",
 ])
 def test_list_rejects_invalid_queries(client, query):
     app.dependency_overrides[current_principal] = lambda: sign_in_as("Librarian")
     assert client.get(f"/borrows?{query}").status_code == 422
+
+
+def test_staff_exact_book_filter_is_applied_to_count_and_rows(client):
+    class RecordingDatabase:
+        def __init__(self):
+            self.statements = []
+
+        def scalar(self, statement):
+            self.statements.append(statement)
+            return 0
+
+        def execute(self, statement):
+            self.statements.append(statement)
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: []))
+
+    database = RecordingDatabase()
+    app.dependency_overrides[get_db] = lambda: database
+    app.dependency_overrides[current_principal] = lambda: sign_in_as("Librarian")
+    assert client.get("/borrows?book_id=12").status_code == 200
+    assert len(database.statements) == 2
+    for statement in database.statements:
+        compiled = statement.compile()
+        assert "book_id" in str(compiled)
+        assert 12 in compiled.params.values()
 
 
 @pytest.mark.parametrize("query", ["status=missing", "limit=0", "offset=-1"])

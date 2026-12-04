@@ -12,5 +12,5 @@ body:
       "student_id": 192021,
       "borrow_id": null,
       "reason": "Damaged",
-      "amount": "12.50"
+      "amount": "30.00"
     }

@@ -1,4 +1,4 @@
-import { Link, NavLink, Outlet } from 'react-router-dom'
+import { Link, Outlet } from 'react-router-dom'
 import { BookMarked, LogIn, UserPlus } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import { BRAND } from '../../lib/constants'

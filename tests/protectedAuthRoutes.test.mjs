@@ -55,7 +55,7 @@ test('only an explicitly integrated book route bypasses the domain gate for its 
   assert.doesNotMatch(render('librarian', true), /Backend catalog/)
 })
 
-test('unscoped /loans and /fines do not bypass the domain gate', async () => {
+test('borrowing and fines are integrated but payment writes remain staff-only for students', async () => {
   const { AuthContext } = await vite.ssrLoadModule('/src/context/AuthContext.jsx')
   const { default: App } = await vite.ssrLoadModule('/src/App.jsx')
   const { ToastProvider } = await vite.ssrLoadModule('/src/context/ToastContext.jsx')
@@ -65,7 +65,11 @@ test('unscoped /loans and /fines do not bypass the domain gate', async () => {
         value: { status: 'full', user: { id: 1, role: 'student', name: 'Student', firstName: 'A', lastName: 'B' }, destination: '/student' },
       }, createElement(ToastProvider, null, createElement(App))))
     const html = renderToStaticMarkup(tree)
-    assert.match(html, /Domain integration pending/)
-    assert.doesNotMatch(html, /Cancel request|Pay fine/)
+    if (route === '/loans') {
+      assert.match(html, /Borrowing History/)
+    } else {
+      assert.match(html, /Fines and Payments/)
+      assert.doesNotMatch(html, /Pay fine/)
+    }
   }
 })

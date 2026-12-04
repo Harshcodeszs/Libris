@@ -89,7 +89,7 @@ export default function App() {
           <Route
             path="/student"
             element={
-              <ProtectedRoute roles={[ROLE.STUDENT]}>
+              <ProtectedRoute roles={[ROLE.STUDENT]} integrated>
                 <StudentDashboard />
               </ProtectedRoute>
             }
@@ -114,7 +114,7 @@ export default function App() {
           <Route
             path="/loans"
             element={
-              <ProtectedRoute roles={[ROLE.STUDENT, ROLE.LIBRARIAN, ROLE.SUPER]}>
+              <ProtectedRoute roles={[ROLE.STUDENT, ROLE.LIBRARIAN, ROLE.SUPER]} integrated>
                 <StudentOrStaff studentPage={<MyLoans />} staffPage={<ManageLoans />} />
               </ProtectedRoute>
             }
@@ -122,7 +122,7 @@ export default function App() {
           <Route
             path="/fines"
             element={
-              <ProtectedRoute roles={[ROLE.STUDENT, ROLE.LIBRARIAN, ROLE.SUPER]}>
+              <ProtectedRoute roles={[ROLE.STUDENT, ROLE.LIBRARIAN, ROLE.SUPER]} integrated>
                 <StudentOrStaff studentPage={<MyFines />} staffPage={<ManageFines />} />
               </ProtectedRoute>
             }
@@ -131,7 +131,7 @@ export default function App() {
           <Route
             path="/librarian"
             element={
-              <ProtectedRoute roles={[ROLE.LIBRARIAN]}>
+              <ProtectedRoute roles={[ROLE.LIBRARIAN]} integrated>
                 <LibrarianDashboard />
               </ProtectedRoute>
             }
@@ -139,7 +139,7 @@ export default function App() {
           <Route
             path="/requests"
             element={
-              <ProtectedRoute roles={[ROLE.LIBRARIAN, ROLE.SUPER]}>
+              <ProtectedRoute roles={[ROLE.LIBRARIAN, ROLE.SUPER]} integrated>
                 <ManageRequests />
               </ProtectedRoute>
             }
@@ -155,7 +155,7 @@ export default function App() {
           <Route
             path="/students"
             element={
-              <ProtectedRoute roles={[ROLE.LIBRARIAN, ROLE.SUPER]}>
+              <ProtectedRoute roles={[ROLE.LIBRARIAN, ROLE.SUPER]} integrated>
                 <ManageStudents />
               </ProtectedRoute>
             }
@@ -164,7 +164,7 @@ export default function App() {
           <Route
             path="/super"
             element={
-              <ProtectedRoute roles={[ROLE.SUPER]}>
+              <ProtectedRoute roles={[ROLE.SUPER]} integrated>
                 <SuperDashboard />
               </ProtectedRoute>
             }
@@ -172,7 +172,7 @@ export default function App() {
           <Route
             path="/super/librarians"
             element={
-              <ProtectedRoute roles={[ROLE.SUPER]}>
+              <ProtectedRoute roles={[ROLE.SUPER]} integrated>
                 <ManageLibrarians />
               </ProtectedRoute>
             }

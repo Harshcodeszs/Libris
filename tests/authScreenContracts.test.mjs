@@ -24,16 +24,16 @@ test('registration confirmation describes activation rather than account creatio
   assert.doesNotMatch(source, /is created after you open it|Account created/)
 })
 
-test('profile has no active browser-only edit or local reset action after backend sign-in', async () => {
+test('profile never invokes browser-only edit or local reset after backend sign-in', async () => {
   const source = await readFile('src/pages/Profile.jsx', 'utf8')
   assert.doesNotMatch(source, /updateOwnProfile|updateStudentAccount|resetDB\(/)
-  assert.match(source, /Profile editing is unavailable/)
+  assert.match(source, /updateMyStudent/)
 })
 
-test('signed-in shell distinguishes integrated books from still gated domain screens', async () => {
+test('signed-in shell identifies integrated backend modules without a stale pause notice', async () => {
   const source = await readFile('src/components/layout/AppShell.jsx', 'utf8')
-  assert.match(source, /book catalog records use the backend/i)
-  assert.match(source, /Borrowing, fines, and other.*\s+library screens remain paused/i)
+  assert.match(source, /borrowing, fines and dashboards use the backend/i)
+  assert.doesNotMatch(source, /Other library screens remain paused/i)
   assert.doesNotMatch(source, /Library records are browser-local data/)
 })
 
