@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom'
 import { BookMarked, BookOpen, CalendarClock, Clock, Inbox, ReceiptText } from 'lucide-react'
 import { useToast } from '../../context/ToastContext'
 import { cancelBorrow, listMyBorrows } from '../../lib/borrowRequests'
+import { findLoanEstimate, findLoanFines } from '../../lib/fineRequests'
+import { fineDate, pesoFine } from '../../lib/fineMoney'
 import { formatManilaDate, studentBorrowState } from '../../lib/borrowDates'
 import { BORROW_STATUS } from '../../lib/constants'
 import PageHeader from '../../components/ui/PageHeader'
@@ -27,6 +29,49 @@ export default function MyLoans() {
   const [tab, setTab] = useState('all')
   const [cancelTarget, setCancelTarget] = useState(null)
   const [cancelling, setCancelling] = useState(false)
+  const [fineTarget, setFineTarget] = useState(null)
+  const [fineDetail, setFineDetail] = useState(null)
+  const [fineError, setFineError] = useState('')
+  const [fineLoading, setFineLoading] = useState(false)
+  const fineController = useRef(null)
+  const fineGeneration = useRef(0)
+
+  function closeFine() {
+    fineGeneration.current++
+    fineController.current?.abort()
+    fineController.current = null
+    setFineTarget(null)
+    setFineDetail(null)
+    setFineError('')
+  }
+
+  async function inspectFine(row) {
+    fineGeneration.current++
+    fineController.current?.abort()
+    const request = fineGeneration.current
+    const controller = new AbortController()
+    fineController.current = controller
+    setFineTarget(row)
+    setFineDetail(null)
+    setFineError('')
+    setFineLoading(true)
+    try {
+      const [fines, estimate] = await Promise.all([
+        findLoanFines(row.borrow_id, { signal: controller.signal }),
+        row.status === BORROW_STATUS.ACTIVE
+          ? findLoanEstimate(row.borrow_id, { signal: controller.signal }) : Promise.resolve(null),
+      ])
+      if (request === fineGeneration.current && !controller.signal.aborted) {
+        setFineDetail({ fines, estimate })
+      }
+    } catch (failure) {
+      if (request === fineGeneration.current && failure.name !== 'AbortError') setFineError(failure.message)
+    } finally {
+      if (request === fineGeneration.current) setFineLoading(false)
+    }
+  }
+
+  useEffect(() => () => { fineGeneration.current++; fineController.current?.abort() }, [])
 
   useEffect(() => {
     const request = ++generation.current
@@ -283,7 +328,9 @@ export default function MyLoans() {
                         <Badge tone={row.state.tone}>{row.state.label}</Badge>
                       </td>
                       <td className="whitespace-nowrap text-xs">
-                         <span className="text-ink-faint">Phase 7</span>
+                          {row.status === BORROW_STATUS.ACTIVE || row.status === BORROW_STATUS.RETURNED
+                            ? <Button size="sm" variant="secondary" onClick={() => inspectFine(row)}>View fine details</Button>
+                            : <span className="text-ink-faint">—</span>}
                       </td>
                     </tr>
                   ))}
@@ -331,7 +378,9 @@ export default function MyLoans() {
                       </div>
                     </dl>
 
-                     <p className="mt-2 text-[11px] text-ink-faint">Fine amounts in Phase 7</p>
+                      {(row.status === BORROW_STATUS.ACTIVE || row.status === BORROW_STATUS.RETURNED)
+                        ? <Button className="mt-2" size="sm" variant="secondary"
+                          onClick={() => inspectFine(row)}>View fine details</Button> : null}
                   </div>
                 </li>
               ))}
@@ -371,9 +420,33 @@ export default function MyLoans() {
       <div className="flex items-start gap-3 rounded-2xl border border-cream-300 bg-cream-50 p-4 text-sm text-ink-muted">
         <ReceiptText size={18} className="mt-0.5 shrink-0 text-brass-600" aria-hidden="true" />
         <p>
-          Overdue fines are assessed by the backend on return. Fine amounts and the fines page remain unavailable until Phase 7.
+          Overdue fines are assessed by the backend on return. Recorded fines and unrecorded estimates are separate; review the full history on the fines page.
         </p>
       </div>
+
+      {fineTarget ? <section className="card p-4" aria-label={`Fine details for loan ${fineTarget.borrow_id}`}>
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="section-title">Fine details · {fineTarget.book?.title || 'Removed title'}</h2>
+          <Button size="sm" variant="secondary" onClick={closeFine}>Close</Button>
+        </div>
+        {fineLoading ? <p role="status">Loading all matching fine records and estimates…</p> : null}
+        {fineError ? <p role="alert">Could not complete the loan fine lookup: {fineError}{' '}
+          <Button size="sm" variant="secondary" onClick={() => inspectFine(fineTarget)}>Retry lookup</Button>
+        </p> : null}
+        {fineDetail ? <>
+          <h3 className="mt-4 font-semibold">Recorded fines</h3>
+          {fineDetail.fines.length ? <ul className="divide-y divide-cream-200">
+            {fineDetail.fines.map((fine) => <li key={fine.fine_id} className="py-2 text-sm">
+              {fine.reason} · {pesoFine(fine.amount)} · {fine.status} · issued {fineDate(fine.issued_date)}
+            </li>)}
+          </ul> : <p className="text-sm text-ink-muted">No recorded fine for this loan.</p>}
+          {fineTarget.status === BORROW_STATUS.ACTIVE ? <p className="mt-3 text-sm">
+            {fineDetail.estimate
+              ? `Unrecorded estimate as of ${fineDate(fineDetail.estimate.as_of_date)}: ${pesoFine(fineDetail.estimate.estimated_amount)} (${fineDetail.estimate.days_late} days late).`
+              : 'No accruing estimate returned for this loan. A recorded Overdue fine, even paid or waived, excludes a loan from estimates.'}
+          </p> : null}
+        </> : null}
+      </section> : null}
 
       <ConfirmDialog
         open={Boolean(cancelTarget)}

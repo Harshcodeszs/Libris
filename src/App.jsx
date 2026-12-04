@@ -122,7 +122,7 @@ export default function App() {
           <Route
             path="/fines"
             element={
-              <ProtectedRoute roles={[ROLE.STUDENT, ROLE.LIBRARIAN, ROLE.SUPER]}>
+              <ProtectedRoute roles={[ROLE.STUDENT, ROLE.LIBRARIAN, ROLE.SUPER]} integrated>
                 <StudentOrStaff studentPage={<MyFines />} staffPage={<ManageFines />} />
               </ProtectedRoute>
             }

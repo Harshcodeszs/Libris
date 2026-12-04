@@ -8,9 +8,9 @@ function studentPath(studentId) {
   return `/students/${studentId}`
 }
 
-export function listStudents({ q, limit = 20, offset = 0, signal } = {}) {
+export function listStudents({ q, isActive = true, limit = 20, offset = 0, signal } = {}) {
   return apiRequest('/students', {
-    query: { ...(q ? { q } : {}), is_active: true, limit, offset },
+    query: { ...(q ? { q } : {}), is_active: isActive, limit, offset },
     signal,
   })
 }

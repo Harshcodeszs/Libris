@@ -11,6 +11,8 @@ import {
 } from 'lucide-react'
 import { useToast } from '../../context/ToastContext'
 import { issueDeskBorrow, listStaffBorrows, returnBorrow } from '../../lib/borrowRequests'
+import { findLoanFines } from '../../lib/fineRequests'
+import { fineDate, pesoFine } from '../../lib/fineMoney'
 import { listStudents } from '../../lib/studentRequests'
 import { listBooks } from '../../lib/bookRequests'
 import { BORROW_STATUS, BOOK_STATUS } from '../../lib/constants'
@@ -56,6 +58,39 @@ export default function ManageLoans() {
   const [issuing, setIssuing] = useState(false)
   const [returnTarget, setReturnTarget] = useState(null)
   const [returning, setReturning] = useState(false)
+  const [fineTarget, setFineTarget] = useState(null)
+  const [fineDetail, setFineDetail] = useState(null)
+  const [fineError, setFineError] = useState('')
+  const [fineLoading, setFineLoading] = useState(false)
+  const fineController = useRef(null)
+  const fineGeneration = useRef(0)
+  async function inspectFine(row) {
+    fineGeneration.current++
+    fineController.current?.abort()
+    const request = fineGeneration.current
+    const controller = new AbortController()
+    fineController.current = controller
+    setFineTarget(row)
+    setFineDetail(null)
+    setFineError('')
+    setFineLoading(true)
+    try {
+      const fines = await findLoanFines(row.borrow_id, { staff: true, signal: controller.signal })
+      if (fineGeneration.current === request && !controller.signal.aborted) setFineDetail(fines)
+    } catch (failure) {
+      if (fineGeneration.current === request && failure.name !== 'AbortError') setFineError(failure.message)
+    } finally {
+      if (fineGeneration.current === request) setFineLoading(false)
+    }
+  }
+  function closeFine() {
+    fineGeneration.current++
+    fineController.current?.abort()
+    setFineTarget(null)
+    setFineDetail(null)
+    setFineError('')
+  }
+  useEffect(() => () => { fineGeneration.current++; fineController.current?.abort() }, [])
   const search = query.trim().slice(0, 100)
   useEffect(() => {
     const request = ++generation.current
@@ -357,8 +392,8 @@ export default function ManageLoans() {
                           <Button size="sm" variant="secondary" onClick={() => setReturnTarget(row)}>
                             Return
                           </Button>
-                        ) : (
-                          <span className="text-xs text-ink-faint">Closed</span>
+                         ) : (
+                           <Button size="sm" variant="secondary" onClick={() => inspectFine(row)}>View fines</Button>
                         )}
                       </td>
                     </tr>
@@ -400,9 +435,10 @@ export default function ManageLoans() {
                         Process return
                       </Button>
                     ) : (
-                      <p className="mt-2 text-[11px] text-ink-faint">
-                         Returned {formatManilaDate(row.return_date)}
-                      </p>
+                      <div className="mt-2">
+                        <p className="text-[11px] text-ink-faint">Returned {formatManilaDate(row.return_date)}</p>
+                        <Button size="sm" variant="secondary" onClick={() => inspectFine(row)}>View fines</Button>
+                      </div>
                     )}
                   </div>
                 </li>
@@ -449,9 +485,24 @@ export default function ManageLoans() {
         <p>
           Student requests are reviewed on the Borrow requests page before a copy changes status.
            Loans issued directly at the desk appear here after refresh. The server assesses overdue fines
-           on return; fine amounts are deferred to Phase 7.
+            on return; use View fines on a returned loan to inspect its recorded charges.
         </p>
       </div>
+      {fineTarget ? <section className="card p-4" aria-label={`Fine details for loan ${fineTarget.borrow_id}`}>
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="section-title">Recorded fines · {fineTarget.book?.title || 'Removed title'}</h2>
+          <Button size="sm" variant="secondary" onClick={closeFine}>Close</Button>
+        </div>
+        {fineLoading ? <p role="status">Loading all matching recorded fines…</p> : null}
+        {fineError ? <p role="alert">Could not complete the loan fine lookup: {fineError}{' '}
+          <Button size="sm" variant="secondary" onClick={() => inspectFine(fineTarget)}>Retry lookup</Button>
+        </p> : null}
+        {fineDetail ? fineDetail.length ? <ul className="divide-y divide-cream-200">
+          {fineDetail.map((fine) => <li key={fine.fine_id} className="py-2 text-sm">
+            {fine.reason} · {pesoFine(fine.amount)} · {fine.status} · issued {fineDate(fine.issued_date)}
+          </li>)}
+        </ul> : <p className="text-sm text-ink-muted">No recorded fine for this loan.</p> : null}
+      </section> : null}
 
       <Modal
         open={issueOpen}

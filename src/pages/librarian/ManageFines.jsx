@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   CircleDollarSign,
   HandCoins,
@@ -8,10 +8,12 @@ import {
   Wallet,
 } from 'lucide-react'
 import { useToast } from '../../context/ToastContext'
-import { getBorrowStatus } from '../../lib/rules'
-import { issueFineRecord, payFineRecord, readFines, waiveFineRecord } from '../../lib/fineOperations'
-import { BORROW_STATUS, FINE_REASONS, FINE_STATUS } from '../../lib/constants'
-import { formatDate, peso } from '../../lib/format'
+import { issueFine, listStaffEstimates, listStaffFines, payFine, waiveFine } from '../../lib/fineRequests'
+import { fineDate, pesoFine } from '../../lib/fineMoney'
+import { listStaffBorrows } from '../../lib/borrowRequests'
+import { listStudents } from '../../lib/studentRequests'
+import { FINE_REASONS, FINE_STATUS } from '../../lib/constants'
+import { formatManilaDate } from '../../lib/borrowDates'
 import PageHeader from '../../components/ui/PageHeader'
 import Button from '../../components/ui/Button'
 import Badge from '../../components/ui/Badge'
@@ -25,7 +27,18 @@ import EmptyState from '../../components/ui/EmptyState'
 
 export default function ManageFines() {
   const { notify } = useToast()
-  const [fineView, setFineView] = useState(readFines)
+  const [fineView, setFineView] = useState(null)
+  const [estimates, setEstimates] = useState(null)
+  const [loadError, setLoadError] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [more, setMore] = useState(false)
+  const [estimateMore, setEstimateMore] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const [writeNotice, setWriteNotice] = useState('')
+  const generation = useRef(0)
+  const writing = useRef(false)
+  const pageBusy = useRef(false)
+  const estimateBusy = useRef(false)
   const [tab, setTab] = useState('all')
   const [query, setQuery] = useState('')
   const [reason, setReason] = useState('all')
@@ -40,53 +53,103 @@ export default function ManageFines() {
   const [issuing, setIssuing] = useState(false)
   const [action, setAction] = useState(null)
   const [working, setWorking] = useState(false)
-  const { fines, students, borrows, bookById } = fineView
-
-  // Read operation
-  const handleReadFines = () => {
-    setFineView(readFines())
+  const [studentOptions, setStudentOptions] = useState(null)
+  const [inactiveStudents, setInactiveStudents] = useState(false)
+  const [loanOptions, setLoanOptions] = useState(null)
+  const [optionError, setOptionError] = useState('')
+  const [optionsLoading, setOptionsLoading] = useState(false)
+  const optionGeneration = useRef(0)
+  const loanGeneration = useRef(0)
+  const search = query.trim().slice(0, 100)
+  useEffect(() => {
+    const request = ++generation.current
+    const controller = new AbortController()
+    setFineView(null)
+    setEstimates(null)
+    setLoading(true)
+    setLoadError('')
+    Promise.all([
+      listStaffFines({ q: search, status: tab === 'all' ? undefined : tab,
+        reason: reason === 'all' ? undefined : reason, signal: controller.signal }),
+      listStaffEstimates({ signal: controller.signal }),
+    ]).then(([fines, accruals]) => {
+      if (request === generation.current) {
+        setFineView(fines)
+        setEstimates(accruals)
+        setWriteNotice('')
+      }
+    }).catch((failure) => {
+      if (request === generation.current && failure.name !== 'AbortError') setLoadError(failure.message)
+    }).finally(() => { if (request === generation.current) setLoading(false) })
+    return () => { generation.current++; controller.abort() }
+  }, [search, tab, reason, retry])
+  useEffect(() => {
+    if (!issueOpen) return undefined
+    const request = ++optionGeneration.current
+    const controller = new AbortController()
+    setOptionsLoading(true)
+    setOptionError('')
+    setStudentOptions(null)
+    listStudents({ isActive: !inactiveStudents, signal: controller.signal }).then((students) => {
+      if (optionGeneration.current === request) setStudentOptions(students)
+    }).catch((failure) => {
+      if (optionGeneration.current === request && failure.name !== 'AbortError') setOptionError(failure.message)
+    }).finally(() => { if (optionGeneration.current === request) setOptionsLoading(false) })
+    return () => { optionGeneration.current++; controller.abort() }
+  }, [issueOpen, inactiveStudents])
+  useEffect(() => {
+    if (!issueOpen || !issueForm.studentId) { setLoanOptions(null); return undefined }
+    const request = ++loanGeneration.current
+    const controller = new AbortController()
+    setLoanOptions(null)
+    setOptionsLoading(true)
+    setOptionError('')
+    Promise.all(['active', 'returned'].map((status) =>
+      listStaffBorrows({ studentId: Number(issueForm.studentId), status, signal: controller.signal }),
+    )).then(([active, returned]) => {
+      if (request === loanGeneration.current) setLoanOptions({ active, returned })
+    }).catch((failure) => {
+      if (request === loanGeneration.current && failure.name !== 'AbortError') setOptionError(failure.message)
+    }).finally(() => { if (request === loanGeneration.current) setOptionsLoading(false) })
+    return () => { loanGeneration.current++; controller.abort() }
+  }, [issueOpen, issueForm.studentId])
+  const visible = fineView?.items || []
+  const totals = fineView?.recorded_totals || {}
+  const counts = { all: (totals.unpaid_count || 0) + (totals.paid_count || 0) + (totals.waived_count || 0),
+    unpaid: totals.unpaid_count, paid: totals.paid_count, waived: totals.waived_count }
+  const studentBorrows = [...(loanOptions?.active.items || []), ...(loanOptions?.returned.items || [])]
+  const eligibleToSettle = (fine) => fine.status === FINE_STATUS.UNPAID
+    && !(fine.reason === 'Overdue' && fine.borrow?.status === 'active')
+  function refresh() { generation.current++; setFineView(null); setEstimates(null); setRetry((n) => n + 1) }
+  async function loadMore(estimate = false) {
+    const current = estimate ? estimates : fineView
+    const lock = estimate ? estimateBusy : pageBusy
+    if (!current || lock.current || current.items.length >= current.total) return
+    lock.current = true
+    const request = generation.current
+    if (estimate) setEstimateMore(true)
+    else setMore(true)
+    try {
+      const next = estimate
+        ? await listStaffEstimates({ offset: current.items.length })
+        : await listStaffFines({ q: search, status: tab === 'all' ? undefined : tab,
+          reason: reason === 'all' ? undefined : reason, offset: current.items.length })
+      if (request === generation.current) {
+        const update = (old) => old ? { ...next, items: [...old.items, ...next.items] } : null
+        if (estimate) setEstimates(update)
+        else setFineView(update)
+        setLoadError('')
+      }
+    } catch (failure) {
+      if (request === generation.current) setLoadError(failure.message)
+    } finally {
+      lock.current = false
+      if (request === generation.current) {
+        if (estimate) setEstimateMore(false)
+        else setMore(false)
+      }
+    }
   }
-
-  const totals = {
-    outstanding: fines
-      .filter((fine) => fine.status === FINE_STATUS.UNPAID)
-      .reduce((sum, fine) => sum + Number(fine.amount), 0),
-    paid: fines
-      .filter((fine) => fine.status === FINE_STATUS.PAID)
-      .reduce((sum, fine) => sum + Number(fine.amount), 0),
-    waived: fines
-      .filter((fine) => fine.status === FINE_STATUS.WAIVED)
-      .reduce((sum, fine) => sum + Number(fine.amount), 0),
-    openCount: fines.filter((fine) => fine.status === FINE_STATUS.UNPAID).length,
-  }
-
-  const counts = {
-    all: fines.length,
-    unpaid: fines.filter((fine) => fine.status === FINE_STATUS.UNPAID).length,
-    paid: fines.filter((fine) => fine.status === FINE_STATUS.PAID).length,
-    waived: fines.filter((fine) => fine.status === FINE_STATUS.WAIVED).length,
-  }
-
-  const visible = fines.filter((fine) => {
-    const matchesTab = tab === 'all' || fine.status === tab
-    const matchesReason = reason === 'all' || fine.reason === reason
-    const haystack = `${fine.student?.first_name || ''} ${fine.student?.last_name || ''} ${
-      fine.book?.title || ''
-    } ${fine.reason}`.toLowerCase()
-    return matchesTab && matchesReason && haystack.includes(query.trim().toLowerCase())
-  })
-
-  const studentBorrows = issueForm.studentId
-    ? borrows
-        .filter(
-          (borrow) =>
-            borrow.student_id === Number(issueForm.studentId) &&
-            [BORROW_STATUS.ACTIVE, BORROW_STATUS.RETURNED].includes(getBorrowStatus(borrow)),
-        )
-        .sort(
-          (a, b) => b.borrow_date.localeCompare(a.borrow_date) || b.borrow_id - a.borrow_id,
-        )
-    : []
 
   const openIssue = () => {
     setIssueForm({ studentId: '', reason: 'Damaged', amount: '', borrowId: '' })
@@ -94,33 +157,49 @@ export default function ManageFines() {
     setIssueOpen(true)
   }
   // Issue operation
-  const handleIssueFine = () => {
+  const handleIssueFine = async () => {
+    if (writing.current) return
+    writing.current = true
     setFormError('')
     setIssuing(true)
     try {
-      issueFineRecord(issueForm)
-      notify(`${peso(Number(issueForm.amount))} fine issued.`, 'success')
+      const issued = await issueFine(issueForm)
+      notify(`${pesoFine(issued.amount)} fine issued.`, 'success')
       setIssueOpen(false)
-      handleReadFines()
+      setWriteNotice('Fine issued. Retry the read if refresh fails; do not issue it again.')
+      refresh()
     } catch (error) {
       setFormError(error.message)
+      if (error.status === 0) {
+        setIssueOpen(false)
+        setWriteNotice('Issue outcome uncertain. Check recorded fines before another write.')
+        refresh()
+      }
     } finally {
+      writing.current = false
       setIssuing(false)
     }
   }
 
-  const settleFine = (operation, message, tone) => {
-    if (!action) return
+  const settleFine = async (operation, message, tone) => {
+    if (!action || writing.current || !eligibleToSettle(action.fine)) return
+    writing.current = true
     setWorking(true)
     try {
-      operation(action.fine.fine_id)
+      await operation(action.fine.fine_id)
       notify(message, tone)
       setAction(null)
-      handleReadFines()
+      setWriteNotice('Settlement saved. Retry the read if refresh fails; do not repeat the payment or waiver.')
+      refresh()
     } catch (error) {
       notify(error.message, 'error')
-      setAction(null)
+      if (error.status === 0) {
+        setAction(null)
+        setWriteNotice('Settlement outcome uncertain. Check recorded fines before another write.')
+        refresh()
+      }
     } finally {
+      writing.current = false
       setWorking(false)
     }
   }
@@ -128,13 +207,13 @@ export default function ManageFines() {
   // Pay operation
   const handlePayFine = () => {
     if (!action) return
-    settleFine(payFineRecord, `${peso(action.fine.amount)} marked as paid.`, 'success')
+    settleFine(payFine, `${pesoFine(action.fine.amount)} marked as paid.`, 'success')
   }
 
   // Waive operation
   const handleWaiveFine = () => {
     if (!action) return
-    settleFine(waiveFineRecord, `${peso(action.fine.amount)} fine waived.`, 'info')
+    settleFine(waiveFine, `${pesoFine(action.fine.amount)} fine waived.`, 'info')
   }
 
   const handleAction = () => {
@@ -158,10 +237,10 @@ export default function ManageFines() {
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {[
-          ['Outstanding', peso(totals.outstanding), Wallet, 'text-red-600'],
-          ['Collected', peso(totals.paid), CircleDollarSign, 'text-forest-700'],
-          ['Waived', peso(totals.waived), HandCoins, 'text-ink'],
-          ['Open charges', totals.openCount, ShieldCheck, 'text-brass-700'],
+          ['Outstanding', fineView ? pesoFine(totals.unpaid) : '—', Wallet, 'text-red-600'],
+          ['Collected', fineView ? pesoFine(totals.paid) : '—', CircleDollarSign, 'text-forest-700'],
+          ['Waived', fineView ? pesoFine(totals.waived) : '—', HandCoins, 'text-ink'],
+          ['Open charges', fineView ? totals.unpaid_count : '—', ShieldCheck, 'text-brass-700'],
         ].map(([label, value, Icon, tone]) => (
           <div key={label} className="card flex items-center gap-3 px-4 py-3.5">
             <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-cream-100 text-ink-muted">
@@ -176,6 +255,25 @@ export default function ManageFines() {
           </div>
         ))}
       </div>
+      {loading ? <p role="status">Loading fine records and estimates…</p> : null}
+      {loadError ? <p role="alert">Could not load fine information: {loadError}{' '}
+        <Button size="sm" variant="secondary" onClick={refresh}>Retry reads</Button>
+      </p> : null}
+      {writeNotice && loadError ? <p role="status">{writeNotice}</p> : null}
+      {estimates ? <section className="card p-4">
+        <h2 className="section-title">Accruing estimates (not recorded fines)</h2>
+        <p className="mt-1 text-sm text-ink-muted">
+          {pesoFine(estimates.estimated_total)} estimated as of {fineDate(estimates.as_of_date)} across {estimates.total} loans.
+          An existing Overdue fine, even paid or waived, can exclude an active loan from these estimates.
+        </p>
+        <ul className="mt-3 divide-y divide-cream-200">
+          {estimates.items.map((item) => <li key={item.borrow.borrow_id} className="py-2 text-sm text-ink">
+            {item.student.first_name} {item.student.last_name} · {item.book.title} · {item.days_late} days late · est. {pesoFine(item.estimated_amount)}
+          </li>)}
+        </ul>
+        {estimates.items.length < estimates.total ? <Button variant="secondary" loading={estimateMore}
+          onClick={() => loadMore(true)}>Load more estimates</Button> : null}
+      </section> : null}
 
       <div className="card overflow-hidden">
         <div className="space-y-3 border-b border-cream-200 p-4 sm:p-5">
@@ -183,7 +281,7 @@ export default function ManageFines() {
             value={tab}
             onChange={setTab}
             items={[
-              { key: 'all', label: 'All', count: counts.all },
+              { key: 'all', label: 'All', count: fineView ? counts.all : undefined },
               { key: 'unpaid', label: 'Unpaid', count: counts.unpaid },
               { key: 'paid', label: 'Paid', count: counts.paid },
               { key: 'waived', label: 'Waived', count: counts.waived },
@@ -193,6 +291,7 @@ export default function ManageFines() {
             <SearchInput
               value={query}
               onChange={setQuery}
+              maxLength={100}
               placeholder="Search by student or book…"
               aria-label="Search fines"
             />
@@ -212,6 +311,7 @@ export default function ManageFines() {
           </div>
         </div>
 
+        {fineView ? <p className="px-4 py-2 text-xs text-ink-faint">{visible.length} of {fineView.total} matching recorded fines loaded.</p> : null}
         {visible.length ? (
           <>
             <div className="hidden lg:block">
@@ -238,7 +338,7 @@ export default function ManageFines() {
                             ? `${fine.student.first_name} ${fine.student.last_name}`
                             : 'Former student'}
                         </p>
-                        <p className="text-xs text-ink-faint">{fine.student?.student_email || '—'}</p>
+                        <p className="text-xs text-ink-faint">{fine.student?.email || '—'}</p>
                       </td>
                       <td>
                         <Badge
@@ -256,8 +356,8 @@ export default function ManageFines() {
                       <td className="max-w-[14rem] truncate text-xs">
                         {fine.book?.title || <span className="text-ink-faint">Manual charge</span>}
                       </td>
-                      <td className="whitespace-nowrap font-semibold text-ink">{peso(fine.amount)}</td>
-                      <td className="whitespace-nowrap text-xs">{formatDate(fine.issued_date)}</td>
+                      <td className="whitespace-nowrap font-semibold text-ink">{pesoFine(fine.amount)}</td>
+                      <td className="whitespace-nowrap text-xs">{fineDate(fine.issued_date)}</td>
                       <td>
                         <Badge
                           tone={
@@ -272,12 +372,12 @@ export default function ManageFines() {
                         </Badge>
                         {fine.paid_date ? (
                           <span className="mt-0.5 block text-[10px] text-ink-faint">
-                            {formatDate(fine.paid_date, 'MMM d')}
+                            {fineDate(fine.paid_date)}
                           </span>
                         ) : null}
                       </td>
                       <td>
-                        {fine.status === FINE_STATUS.UNPAID ? (
+                         {eligibleToSettle(fine) ? (
                           <div className="flex items-center justify-end gap-1.5">
                             <Button
                               size="sm"
@@ -294,7 +394,9 @@ export default function ManageFines() {
                             </Button>
                           </div>
                         ) : (
-                          <p className="text-right text-xs text-ink-faint">Settled</p>
+                           <p className="text-right text-xs text-ink-faint">
+                             {fine.status === FINE_STATUS.UNPAID ? 'Return loan first' : 'Settled'}
+                           </p>
                         )}
                       </td>
                     </tr>
@@ -332,12 +434,12 @@ export default function ManageFines() {
 
                   <div className="mt-2 flex items-end justify-between gap-3">
                     <p className="text-[11px] text-ink-faint">
-                      Issued {formatDate(fine.issued_date, 'MMM d, yyyy')}
+                      Issued {fineDate(fine.issued_date)}
                     </p>
-                    <p className="font-display text-xl font-semibold text-ink">{peso(fine.amount)}</p>
+                    <p className="font-display text-xl font-semibold text-ink">{pesoFine(fine.amount)}</p>
                   </div>
 
-                  {fine.status === FINE_STATUS.UNPAID ? (
+                   {eligibleToSettle(fine) ? (
                     <div className="mt-2 flex gap-2">
                       <Button size="sm" onClick={() => setAction({ fine, type: 'pay' })}>
                         Mark paid
@@ -350,12 +452,14 @@ export default function ManageFines() {
                         Waive
                       </Button>
                     </div>
-                  ) : null}
+                   ) : fine.status === FINE_STATUS.UNPAID ? (
+                     <p className="mt-2 text-xs text-ink-muted">Return loan first to settle this Overdue fine.</p>
+                   ) : null}
                 </li>
               ))}
             </ul>
           </>
-        ) : (
+        ) : !loading && !loadError && fineView ? (
           <EmptyState
             icon={SearchX}
             title={query || reason !== 'all' ? 'No fines match' : 'No fines on record'}
@@ -378,20 +482,21 @@ export default function ManageFines() {
               ) : null
             }
           />
-        )}
+        ) : null}
       </div>
+      {fineView && visible.length < fineView.total ? <Button variant="secondary" loading={more} onClick={() => loadMore()}>Load more recorded fines</Button> : null}
 
       <Modal
         open={issueOpen}
         onClose={() => !issuing && setIssueOpen(false)}
         title="Issue a fine"
-        description="Use this for damage, loss or a correction. The amount is rounded to two decimals."
+        description="Issue a Damaged or Lost charge; overdue fines are assessed automatically on return. Enter an exact amount (up to two decimals)."
         footer={
           <>
             <Button variant="secondary" disabled={issuing} onClick={() => setIssueOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={handleIssueFine} loading={issuing}>
+            <Button onClick={handleIssueFine} loading={issuing} disabled={optionsLoading || !studentOptions}>
               Issue fine
             </Button>
           </>
@@ -406,6 +511,16 @@ export default function ManageFines() {
               {formError}
             </div>
           ) : null}
+          {optionError ? <p role="alert">Could not load Student or loan options: {optionError}</p> : null}
+          {optionsLoading ? <p role="status">Loading options…</p> : null}
+          <label className="flex items-center gap-2 text-sm text-ink-muted">
+            <input type="checkbox" checked={inactiveStudents} onChange={(event) => {
+              setInactiveStudents(event.target.checked)
+              setIssueForm((current) => ({ ...current, studentId: '', borrowId: '' }))
+              setLoanOptions(null)
+            }} />
+            Select inactive Student (historical charge)
+          </label>
 
           <Select
             label="Student"
@@ -420,12 +535,30 @@ export default function ManageFines() {
             required
           >
             <option value="">Choose a student…</option>
-            {students.map((student) => (
+            {(studentOptions?.items || []).map((student) => (
               <option key={student.student_id} value={student.student_id}>
-                {student.first_name} {student.last_name} · {student.student_email}
+                {student.first_name} {student.last_name} · {student.email}
               </option>
             ))}
           </Select>
+          {studentOptions && studentOptions.items.length < studentOptions.total ? (
+            <Button variant="secondary" size="sm" disabled={optionsLoading} onClick={async () => {
+              if (optionsLoading) return
+              const request = optionGeneration.current
+              const active = !inactiveStudents
+              setOptionsLoading(true)
+              try {
+                const next = await listStudents({ isActive: active, offset: studentOptions.items.length })
+                if (request === optionGeneration.current) {
+                  setStudentOptions((previous) => previous ? { ...next, items: [...previous.items, ...next.items] } : null)
+                }
+              } catch (failure) {
+                if (request === optionGeneration.current) setOptionError(failure.message)
+              } finally {
+                if (request === optionGeneration.current) setOptionsLoading(false)
+              }
+            }}>Load more students</Button>
+          ) : null}
 
           <div className="grid gap-4 sm:grid-cols-2">
             <Select
@@ -436,7 +569,7 @@ export default function ManageFines() {
               }
               required
             >
-              {FINE_REASONS.map((item) => (
+              {['Damaged', 'Lost'].map((item) => (
                 <option key={item} value={item}>
                   {item}
                 </option>
@@ -444,9 +577,8 @@ export default function ManageFines() {
             </Select>
             <Input
               label="Amount (₱)"
-              type="number"
-              min="1"
-              step="0.01"
+              type="text"
+              inputMode="decimal"
               placeholder="0.00"
               value={issueForm.amount}
               onChange={(event) =>
@@ -466,16 +598,34 @@ export default function ManageFines() {
             disabled={!issueForm.studentId}
           >
             <option value="">No linked loan</option>
-            {studentBorrows.map((borrow) => {
-              const book = bookById.get(borrow.book_id)
-              return (
+            {studentBorrows.map((borrow) => (
                 <option key={borrow.borrow_id} value={borrow.borrow_id}>
-                  {book?.title || 'Removed title'} · {formatDate(borrow.borrow_date)} ·{' '}
+                  {borrow.book?.title || 'Removed title'} · {formatManilaDate(borrow.borrow_date)} ·{' '}
                   {borrow.return_date ? 'returned' : 'active'}
                 </option>
-              )
-            })}
+            ))}
           </Select>
+          {loanOptions && ['active', 'returned'].map((status) =>
+            loanOptions[status].items.length < loanOptions[status].total ? (
+              <Button key={status} size="sm" variant="secondary" disabled={optionsLoading} onClick={async () => {
+                if (optionsLoading) return
+                const request = loanGeneration.current
+                const studentId = Number(issueForm.studentId)
+                setOptionsLoading(true)
+                try {
+                  const next = await listStaffBorrows({ studentId,
+                    status, offset: loanOptions[status].items.length })
+                  if (request === loanGeneration.current) {
+                    setLoanOptions((previous) => previous ? { ...previous,
+                      [status]: { ...next, items: [...previous[status].items, ...next.items] } } : null)
+                  }
+                } catch (failure) {
+                  if (request === loanGeneration.current) setOptionError(failure.message)
+                } finally {
+                  if (request === loanGeneration.current) setOptionsLoading(false)
+                }
+              }}>Load more {status} loans</Button>
+            ) : null)}
 
           <div className="rounded-xl border border-cream-200 bg-cream-50 p-3 text-xs leading-relaxed text-ink-muted">
             Issuing a fine blocks the student from new loans until it is paid or waived.
@@ -499,10 +649,10 @@ export default function ManageFines() {
         description={
           action
             ? action.type === 'pay'
-              ? `${peso(action.fine.amount)} will be recorded as collected today for ${
+              ? `${pesoFine(action.fine.amount)} will be recorded as collected today for ${
                   action.fine.student?.first_name || 'the student'
                 }.`
-              : `${peso(action.fine.amount)} will be forgiven. The charge stays visible as waived but no longer blocks borrowing.`
+              : `${pesoFine(action.fine.amount)} will be forgiven. The charge stays visible as waived but no longer blocks borrowing.`
             : ''
         }
         confirmLabel={action?.type === 'pay' ? 'Mark paid' : 'Waive fine'}

@@ -10,6 +10,8 @@ import {
 } from 'lucide-react'
 import { getStaffStudent, listStudents } from '../../lib/studentRequests'
 import { listStaffBorrows } from '../../lib/borrowRequests'
+import { listStaffFines } from '../../lib/fineRequests'
+import { fineDate, pesoFine } from '../../lib/fineMoney'
 import { formatManilaDate } from '../../lib/borrowDates'
 import { fullName, peso } from '../../lib/format'
 import PageHeader from '../../components/ui/PageHeader'
@@ -41,6 +43,12 @@ export default function ManageStudents() {
   const [retry, setRetry] = useState(0)
   const [detailState, setDetailState] = useState(null)
   const [borrowPage, setBorrowPage] = useState(null)
+  const [finePage, setFinePage] = useState(null)
+  const [fineError, setFineError] = useState('')
+  const [fineLoading, setFineLoading] = useState(false)
+  const [fineMore, setFineMore] = useState(false)
+  const fineGeneration = useRef(0)
+  const fineController = useRef(null)
   const [borrowError, setBorrowError] = useState('')
   const [borrowLoading, setBorrowLoading] = useState(false)
   const [borrowMore, setBorrowMore] = useState(false)
@@ -84,6 +92,43 @@ export default function ManageStudents() {
     })
     return () => { detailGeneration.current++; controller.abort() }
   }, [selected])
+
+  useEffect(() => {
+    if (!selected) return undefined
+    const request = ++fineGeneration.current
+    const controller = new AbortController()
+    setFinePage(null)
+    setFineError('')
+    setFineLoading(true)
+    listStaffFines({ studentId: selected.student_id, signal: controller.signal }).then((result) => {
+      if (fineGeneration.current === request) setFinePage({ ...result, studentId: selected.student_id })
+    }).catch((failure) => {
+      if (fineGeneration.current === request && failure.name !== 'AbortError') setFineError(failure.message)
+    }).finally(() => { if (fineGeneration.current === request) setFineLoading(false) })
+    return () => { fineGeneration.current++; controller.abort(); fineController.current?.abort() }
+  }, [selected])
+
+  async function loadStudentFines() {
+    if (!selected || !finePage || fineController.current || finePage.items.length >= finePage.total) return
+    const request = fineGeneration.current
+    const controller = new AbortController()
+    fineController.current = controller
+    setFineMore(true)
+    setFineError('')
+    try {
+      const next = await listStaffFines({ studentId: selected.student_id,
+        offset: finePage.items.length, signal: controller.signal })
+      if (fineGeneration.current === request && !controller.signal.aborted) {
+        setFinePage((previous) => previous?.studentId === selected.student_id
+          ? { ...next, studentId: selected.student_id, items: [...previous.items, ...next.items] } : previous)
+      }
+    } catch (failure) {
+      if (fineGeneration.current === request && failure.name !== 'AbortError') setFineError(failure.message)
+    } finally {
+      if (fineController.current === controller) fineController.current = null
+      if (fineGeneration.current === request) setFineMore(false)
+    }
+  }
 
   useEffect(() => {
     if (!selected) return undefined
@@ -163,6 +208,9 @@ export default function ManageStudents() {
     borrowGeneration.current++
     borrowController.current?.abort()
     setBorrowPage(null)
+    fineGeneration.current++
+    fineController.current?.abort()
+    setFinePage(null)
   }
 
   const detail = detailState?.request === detailGeneration.current
@@ -428,9 +476,23 @@ export default function ManageStudents() {
                 <ReceiptText size={16} className="text-brass-700" aria-hidden="true" />
                 <h3 className="text-sm font-semibold text-ink">Fines</h3>
               </div>
-              <p className="rounded-xl border border-cream-200 bg-cream-50 px-3.5 py-4 text-sm text-ink-muted">
-                Itemized fine history is available in a later integration.
-              </p>
+              {fineLoading ? <p role="status" className="text-sm text-ink-muted">Loading fine history…</p> : null}
+              {fineError ? <p role="alert" className="text-sm text-red-700">Could not load fine history: {fineError}{' '}
+                <Button size="sm" variant="secondary" onClick={() => setSelected({ ...selected })}>Retry</Button>
+              </p> : null}
+              {finePage?.studentId === selected.student_id ? <>
+                <p className="text-xs text-ink-faint">{finePage.items.length} of {finePage.total} recorded fines loaded.
+                  {' '}Unpaid total: {pesoFine(finePage.recorded_totals.unpaid)}.
+                </p>
+                {finePage.items.length ? <ul className="mt-2 divide-y divide-cream-200 rounded-xl border border-cream-200">
+                  {finePage.items.map((fine) => <li key={fine.fine_id} className="px-3.5 py-3 text-sm text-ink">
+                    {fine.reason} · {fine.book?.title || 'Library charge'} · {pesoFine(fine.amount)} · {fine.status}
+                    <span className="block text-xs text-ink-muted">Issued {fineDate(fine.issued_date)}</span>
+                  </li>)}
+                </ul> : <p className="text-sm text-ink-muted">No recorded fines.</p>}
+                {finePage.items.length < finePage.total ? <Button variant="secondary" size="sm"
+                  loading={fineMore} onClick={loadStudentFines}>Load more fine history</Button> : null}
+              </> : null}
             </section>
 
             <div className="flex items-start gap-2.5 rounded-xl border border-cream-200 bg-cream-50 p-3.5 text-xs leading-relaxed text-ink-muted">

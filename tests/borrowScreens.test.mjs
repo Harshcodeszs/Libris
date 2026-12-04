@@ -10,7 +10,7 @@ let vite
 before(async () => { vite = await createServer({ appType: 'custom', server: { middlewareMode: true, hmr: false } }) })
 after(async () => { await vite?.close() })
 
-test('borrowing routes open only for full authorized sessions without browser records; Fines stay gated', async () => {
+test('borrowing routes open only for full authorized sessions without browser records; dashboards stay gated', async () => {
   const previous = globalThis.localStorage
   try {
     globalThis.localStorage = { getItem() { throw new Error('Local borrowing data read') } }
@@ -28,7 +28,7 @@ test('borrowing routes open only for full authorized sessions without browser re
     assert.match(view('/requests', 'superlibrarian'), /Borrow Requests/)
     assert.doesNotMatch(view('/requests', 'student'), /Borrow Requests/)
     assert.doesNotMatch(view('/loans', 'librarian', 'restricted'), /Borrow and Return/)
-    assert.match(view('/fines', 'student'), /Domain integration pending/)
+    assert.match(view('/fines', 'student'), /Fines and Payments/)
     assert.match(view('/student', 'student'), /Domain integration pending/)
   } finally { globalThis.localStorage = previous }
 })

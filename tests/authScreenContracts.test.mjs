@@ -30,10 +30,10 @@ test('profile never invokes browser-only edit or local reset after backend sign-
   assert.match(source, /updateMyStudent/)
 })
 
-test('signed-in shell distinguishes integrated borrowing from gated fines and other domain screens', async () => {
+test('signed-in shell distinguishes integrated fines from gated dashboards and other domain screens', async () => {
   const source = await readFile('src/components/layout/AppShell.jsx', 'utf8')
-  assert.match(source, /book catalog, student records, Librarian accounts and borrowing use the backend/i)
-  assert.match(source, /Fine screens and other.*\s+library screens remain paused/i)
+  assert.match(source, /book catalog, student records, Librarian accounts, borrowing and fines use the backend/i)
+  assert.match(source, /Dashboards and other.*\s+library screens remain paused/i)
   assert.doesNotMatch(source, /Library records are browser-local data/)
 })
 
