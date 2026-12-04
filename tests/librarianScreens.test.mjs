@@ -29,7 +29,8 @@ test('only fully authenticated Superlibrarian reaches the backend account screen
     assert.doesNotMatch(html, /Domain integration pending/)
     for (const role of ['student', 'librarian']) assert.doesNotMatch(await route(role), /Librarian Accounts/)
     assert.doesNotMatch(await route('superlibrarian', 'restricted'), /Librarian Accounts/)
-    assert.match(await route('superlibrarian', 'full', '/super'), /Domain integration pending/)
+    assert.match(await route('superlibrarian', 'full', '/super'), /Oversight shortcuts/)
+    assert.doesNotMatch(await route('librarian', 'full', '/super'), /Oversight shortcuts/)
   } finally {
     globalThis.localStorage = original
   }

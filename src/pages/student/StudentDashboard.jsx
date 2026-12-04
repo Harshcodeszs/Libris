@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   ArrowRight,
@@ -14,18 +14,10 @@ import {
   TriangleAlert,
 } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
-import { getBook, getDB, getStudent } from '../../lib/db'
-import {
-  activeBorrowsFor,
-  isOverdue,
-  overdueDays,
-  overdueFineEstimate,
-  pendingBorrowsFor,
-  unpaidFineTotal,
-  unpaidFinesFor,
-} from '../../lib/rules'
-import { daysFromToday, formatDate, peso } from '../../lib/format'
-import { BOOK_STATUS } from '../../lib/constants'
+import { loadStudentDashboard } from '../../lib/dashboardRequests'
+import { manilaDaysUntil, formatManilaDate } from '../../lib/borrowDates'
+import { pesoFine } from '../../lib/fineMoney'
+import { formatDate } from '../../lib/format'
 import PageHeader from '../../components/ui/PageHeader'
 import StatCard from '../../components/ui/StatCard'
 import Badge, { statusTone } from '../../components/ui/Badge'
@@ -34,9 +26,9 @@ import EmptyState from '../../components/ui/EmptyState'
 import BookCover from '../../components/books/BookCover'
 
 function borrowStatus(borrow) {
-  if (borrow.return_date) return { label: 'Returned', tone: 'neutral' }
-  if (isOverdue(borrow)) return { label: `Overdue ${overdueDays(borrow)}d`, tone: 'danger' }
-  const days = daysFromToday(borrow.due_date)
+  const days = manilaDaysUntil(borrow.due_date)
+  if (days === null) return { label: 'Due date unavailable', tone: 'neutral' }
+  if (days < 0) return { label: `Overdue ${-days}d`, tone: 'danger' }
   if (days === 0) return { label: 'Due today', tone: 'warning' }
   if (days <= 3) return { label: `Due in ${days}d`, tone: 'warning' }
   return { label: `Due in ${days}d`, tone: 'success' }
@@ -44,45 +36,31 @@ function borrowStatus(borrow) {
 
 export default function StudentDashboard() {
   const { user } = useAuth()
-  const student = getStudent(user.id)
-
-  const data = useMemo(() => {
-    const active = activeBorrowsFor(user.id)
-    const overdue = active.filter(isOverdue)
-    const dueSoon = active.filter(
-      (borrow) => !isOverdue(borrow) && daysFromToday(borrow.due_date) <= 3,
-    )
-    const unpaid = unpaidFinesFor(user.id)
-    const unpaidTotal = unpaidFineTotal(user.id)
-    const activeWithBooks = active.map((borrow) => {
-      const book = getBook(borrow.book_id)
-      return { ...borrow, book, status: borrowStatus(borrow) }
+  const [data, setData] = useState(null)
+  const [retry, setRetry] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
+    setData(null)
+    loadStudentDashboard(controller.signal).then((result) => {
+      if (!controller.signal.aborted) setData(result)
     })
-    const pending = pendingBorrowsFor(user.id)
-    const busyBookIds = new Set(
-      [...active, ...pending].map((borrow) => borrow.book_id),
-    )
-    const suggestions = getDB()
-      .books.filter(
-        (book) => book.status === BOOK_STATUS.AVAILABLE && !busyBookIds.has(book.book_id),
-      )
-      .slice(0, 3)
-    return {
-      active,
-      overdue,
-      dueSoon,
-      unpaid,
-      unpaidTotal,
-      activeWithBooks,
-      pending,
-      suggestions,
-    }
-  }, [user.id])
+    return () => controller.abort()
+  }, [user.id, retry])
+  const active = data?.active
+  const pending = data?.pending
+  const overdue = active?.filter((borrow) => manilaDaysUntil(borrow.due_date) < 0)
+  const dueSoon = active?.filter((borrow) => {
+    const days = manilaDaysUntil(borrow.due_date)
+    return days !== null && days >= 0 && days <= 3
+  })
+  const activeWithBooks = active?.map((borrow) => ({ ...borrow, statusLabel: borrowStatus(borrow) }))
+  const busyIds = new Set([...(active || []), ...(pending || [])].map((borrow) => borrow.book_id))
+  const suggestions = data?.suggestions?.filter((book) => !busyIds.has(book.book_id)).slice(0, 3)
+  const estimates = new Map(data?.estimates?.map((item) => [item.borrow.borrow_id, item]) || [])
 
   const hour = new Date().getHours()
   const greeting = hour < 12 ? 'Good Morning' : hour < 18 ? 'Good Afternoon' : 'Good Evening'
-  const maxLoan = student?.max_loan || 5
-  const usage = Math.round((data.active.length / maxLoan) * 100)
+  const unknown = '—'
 
   return (
     <div className="space-y-7">
@@ -97,8 +75,14 @@ export default function StudentDashboard() {
           </Button>
         }
       />
+      {!data || Object.values(data).some((value) => value === null) ? (
+        <div role="alert" className="card flex items-center justify-between gap-3 p-4 text-sm text-ink-muted">
+          <span>{data ? 'Some dashboard data is unavailable. Unknown figures are shown as —.' : 'Loading dashboard…'}</span>
+          {data ? <Button size="sm" variant="secondary" onClick={() => setRetry((n) => n + 1)}>Retry</Button> : null}
+        </div>
+      ) : null}
 
-      {data.overdue.length > 0 ? (
+      {overdue?.length > 0 ? (
         <div className="flex flex-col gap-3 rounded-2xl border border-red-200 bg-red-50 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-3">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white text-red-600 ring-1 ring-inset ring-red-200">
@@ -106,10 +90,10 @@ export default function StudentDashboard() {
             </span>
             <div>
               <p className="text-sm font-semibold text-red-800">
-                {data.overdue.length} overdue {data.overdue.length === 1 ? 'loan' : 'loans'}
+                {overdue.length} overdue {overdue.length === 1 ? 'loan' : 'loans'}
               </p>
               <p className="text-xs leading-relaxed text-red-700/80">
-                Overdue fines grow at ₱5 per day. Return the book at the desk to stop the charge.
+                Review your loans and recorded fines. Return the book at the desk to stop further overdue days.
               </p>
             </div>
           </div>
@@ -119,7 +103,7 @@ export default function StudentDashboard() {
         </div>
       ) : null}
 
-      {data.pending.length > 0 ? (
+      {pending?.length > 0 ? (
         <div className="flex flex-col gap-3 rounded-2xl border border-brass-200 bg-brass-50 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-3">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white text-brass-700 ring-1 ring-inset ring-brass-200">
@@ -127,8 +111,8 @@ export default function StudentDashboard() {
             </span>
             <div>
               <p className="text-sm font-semibold text-brass-900">
-                {data.pending.length} borrow{' '}
-                {data.pending.length === 1 ? 'request is' : 'requests are'} waiting for approval
+                {pending.length} borrow{' '}
+                {pending.length === 1 ? 'request is' : 'requests are'} waiting for approval
               </p>
               <p className="text-xs leading-relaxed text-brass-800/80">
                 The copy is not marked borrowed until a librarian approves it.
@@ -144,11 +128,11 @@ export default function StudentDashboard() {
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label="Active loans"
-          value={`${data.active.length} / ${maxLoan}`}
+          value={active && data.maxLoan != null ? `${active.length} / ${data.maxLoan}` : unknown}
           hint={
-            data.pending.length
-              ? `${data.pending.length} ${data.pending.length === 1 ? 'request' : 'requests'} awaiting approval`
-              : data.active.length >= maxLoan
+            pending?.length
+              ? `${pending.length} ${pending.length === 1 ? 'request' : 'requests'} awaiting approval`
+              : active && data.maxLoan != null && active.length >= data.maxLoan
                 ? 'At your borrowing limit'
                 : 'Books currently with you'
           }
@@ -156,24 +140,24 @@ export default function StudentDashboard() {
         />
         <StatCard
           label="Due soon"
-          value={data.dueSoon.length}
+          value={dueSoon?.length ?? unknown}
           hint="Due within the next three days"
           icon={CalendarClock}
           tone="brass"
         />
         <StatCard
           label="Overdue"
-          value={data.overdue.length}
-          hint="Accruing ₱5 per day"
+          value={overdue?.length ?? unknown}
+          hint="Active loans past due"
           icon={Clock}
-          tone={data.overdue.length ? 'red' : 'cream'}
+          tone={overdue?.length ? 'red' : 'cream'}
         />
         <StatCard
           label="Unpaid fines"
-          value={peso(data.unpaidTotal)}
-          hint={`${data.unpaid.length} open ${data.unpaid.length === 1 ? 'fine' : 'fines'}`}
+          value={data?.unpaidFinesTotal == null ? unknown : pesoFine(data.unpaidFinesTotal)}
+          hint={data?.unpaidFinesCount == null ? 'Recorded total unavailable' : `${data.unpaidFinesCount} open ${data.unpaidFinesCount === 1 ? 'fine' : 'fines'}`}
           icon={ReceiptText}
-          tone={data.unpaidTotal > 0 ? 'red' : 'forest'}
+          tone={data?.unpaidFinesCount ? 'red' : 'forest'}
         />
       </div>
 
@@ -193,9 +177,9 @@ export default function StudentDashboard() {
             </Link>
           </div>
 
-          {data.activeWithBooks.length ? (
+          {activeWithBooks?.length ? (
             <ul className="divide-y divide-cream-200">
-              {data.activeWithBooks.slice(0, 4).map((borrow) => (
+              {activeWithBooks.slice(0, 4).map((borrow) => (
                 <li key={borrow.borrow_id} className="flex gap-3 px-5 py-4 sm:gap-4">
                   <BookCover book={borrow.book} className="h-24 w-[68px]" />
                   <div className="min-w-0 flex-1">
@@ -211,32 +195,32 @@ export default function StudentDashboard() {
                           {borrow.book?.author || 'Unknown author'}
                         </p>
                       </div>
-                      <Badge tone={borrow.status.tone}>{borrow.status.label}</Badge>
+                      <Badge tone={borrow.statusLabel.tone}>{borrow.statusLabel.label}</Badge>
                     </div>
 
                     <div className="mt-3">
                       <div className="flex items-center justify-between text-[11px] text-ink-faint">
-                        <span>Borrowed {formatDate(borrow.borrow_date, 'MMM d')}</span>
-                        <span>Due {formatDate(borrow.due_date, 'MMM d')}</span>
+                        <span>Borrowed {formatManilaDate(borrow.borrow_date)}</span>
+                        <span>Due {formatManilaDate(borrow.due_date)}</span>
                       </div>
                       <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-cream-200">
                         <div
                           className={
-                            isOverdue(borrow)
+                            manilaDaysUntil(borrow.due_date) < 0
                               ? 'h-full rounded-full bg-red-500'
-                              : daysFromToday(borrow.due_date) <= 3
+                              : manilaDaysUntil(borrow.due_date) <= 3
                                 ? 'h-full rounded-full bg-brass-500'
                                 : 'h-full rounded-full bg-forest-600'
                           }
                           style={{
                             width: `${
-                              isOverdue(borrow)
+                              manilaDaysUntil(borrow.due_date) < 0
                                 ? 100
                                 : Math.min(
                                     100,
                                     Math.max(
                                       6,
-                                      ((14 - Math.max(0, daysFromToday(borrow.due_date))) / 14) *
+                                      ((14 - Math.max(0, manilaDaysUntil(borrow.due_date) ?? 14)) / 14) *
                                         100,
                                     ),
                                   )
@@ -246,16 +230,16 @@ export default function StudentDashboard() {
                       </div>
                     </div>
 
-                    {isOverdue(borrow) ? (
+                    {estimates.has(borrow.borrow_id) ? (
                       <p className="mt-2 text-[11px] font-medium text-red-600">
-                        Estimated fine: {peso(overdueFineEstimate(borrow))} so far
+                        Estimated fine: {pesoFine(estimates.get(borrow.borrow_id).estimated_amount)} so far
                       </p>
                     ) : null}
                   </div>
                 </li>
               ))}
             </ul>
-          ) : (
+          ) : activeWithBooks ? (
             <EmptyState
               icon={BookOpen}
               title="No books on loan"
@@ -266,13 +250,13 @@ export default function StudentDashboard() {
                 </Button>
               }
             />
-          )}
+          ) : <p className="p-5 text-sm text-ink-muted">Current loans unavailable. Retry the read.</p>}
         </section>
 
         <section className="card overflow-hidden">
           <div className="flex items-center justify-between gap-3 border-b border-cream-200 px-5 py-4">
             <div>
-              <h2 className="section-title">Fresh from the catalog</h2>
+              <h2 className="section-title">Available now</h2>
               <p className="mt-0.5 text-xs text-ink-faint">Available to borrow now.</p>
             </div>
             <Link
@@ -284,9 +268,9 @@ export default function StudentDashboard() {
             </Link>
           </div>
 
-          {data.suggestions.length ? (
+          {suggestions?.length ? (
             <ul className="divide-y divide-cream-200">
-              {data.suggestions.map((book) => (
+              {suggestions.map((book) => (
                 <li key={book.book_id}>
                   <Link
                     to={`/catalog/${book.book_id}`}
@@ -309,13 +293,13 @@ export default function StudentDashboard() {
                 </li>
               ))}
             </ul>
-          ) : (
+          ) : suggestions ? (
             <EmptyState
               icon={Library}
               title="Everything is checked out"
               description="No copies are free right now. Check back after a return."
             />
-          )}
+          ) : <p className="p-5 text-sm text-ink-muted">Catalog suggestions unavailable. Retry the read.</p>}
         </section>
       </div>
     </div>

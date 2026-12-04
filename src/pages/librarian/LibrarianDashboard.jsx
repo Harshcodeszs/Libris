@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   ArrowRight,
@@ -15,23 +15,30 @@ import {
   Users,
 } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
-import { getOverdueLoans, getOverviewStats } from '../../lib/stats'
-import { formatDate, peso } from '../../lib/format'
+import { loadStaffDashboard } from '../../lib/dashboardRequests'
+import { manilaDaysUntil, formatManilaDate } from '../../lib/borrowDates'
+import { pesoFine } from '../../lib/fineMoney'
+import { formatDate } from '../../lib/format'
 import PageHeader from '../../components/ui/PageHeader'
 import StatCard from '../../components/ui/StatCard'
 import Button from '../../components/ui/Button'
 import EmptyState from '../../components/ui/EmptyState'
 
-const activityIcon = {
-  borrow: { icon: BookOpen, className: 'bg-forest-50 text-forest-700' },
-  return: { icon: CheckCircle2, className: 'bg-cream-100 text-ink-muted' },
-  fine: { icon: ReceiptText, className: 'bg-brass-50 text-brass-700' },
-}
-
 export default function LibrarianDashboard() {
   const { user } = useAuth()
-  const stats = useMemo(() => getOverviewStats(), [])
-  const overdue = useMemo(() => getOverdueLoans().slice(0, 5), [])
+  const [stats, setStats] = useState(null)
+  const [retry, setRetry] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
+    setStats(null)
+    loadStaffDashboard(controller.signal).then((result) => {
+      if (!controller.signal.aborted) setStats(result)
+    })
+    return () => controller.abort()
+  }, [user.id, retry])
+  const overdue = stats?.overdueItems
+  const shown = (value) => value ?? '—'
+  const money = (value) => value == null ? '—' : pesoFine(value)
 
   const hour = new Date().getHours()
   const greeting = hour < 12 ? 'Good Morning' : hour < 18 ? 'Good Afternoon' : 'Good Evening'
@@ -55,38 +62,44 @@ export default function LibrarianDashboard() {
           </>
         }
       />
+      {!stats || Object.values(stats).some((value) => value === null) ? (
+        <div role="alert" className="card flex items-center justify-between gap-3 p-4 text-sm text-ink-muted">
+          <span>{stats ? 'Some dashboard data is unavailable. Unknown figures are shown as —.' : 'Loading dashboard…'}</span>
+          {stats ? <Button size="sm" variant="secondary" onClick={() => setRetry((n) => n + 1)}>Retry</Button> : null}
+        </div>
+      ) : null}
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label="Catalog"
-          value={stats.books}
-          hint={`${stats.available} available · ${stats.damaged} off the shelf`}
+          value={shown(stats?.books)}
+          hint={`${shown(stats?.available)} available · ${shown(stats?.damaged)} damaged`}
           icon={Library}
         />
         <StatCard
           label="Active loans"
-          value={stats.activeLoans}
+          value={shown(stats?.activeLoans)}
           hint={
-            stats.pendingRequests
+            stats?.pendingRequests == null ? 'Requests unavailable' : stats.pendingRequests
               ? `${stats.pendingRequests} ${stats.pendingRequests === 1 ? 'request' : 'requests'} pending`
-              : `${stats.returnedTotal} returns recorded`
+              : `${shown(stats?.returnedTotal)} returns recorded`
           }
           icon={BookMarked}
           tone="brass"
         />
         <StatCard
           label="Overdue"
-          value={stats.overdueLoans}
+          value={shown(stats?.overdueLoans)}
           hint="Needs a follow-up at the desk"
           icon={Clock}
-          tone={stats.overdueLoans ? 'red' : 'cream'}
+          tone={stats?.overdueLoans ? 'red' : 'cream'}
         />
         <StatCard
           label="Unpaid fines"
-          value={peso(stats.unpaidFinesTotal)}
-          hint={`${stats.unpaidFinesCount} open charges`}
+          value={money(stats?.unpaidFinesTotal)}
+          hint={`${shown(stats?.unpaidFinesCount)} open charges`}
           icon={CircleDollarSign}
-          tone={stats.unpaidFinesTotal ? 'red' : 'forest'}
+          tone={stats?.unpaidFinesCount ? 'red' : 'forest'}
         />
       </div>
 
@@ -96,7 +109,7 @@ export default function LibrarianDashboard() {
             <div>
               <h2 className="section-title">Overdue shelf</h2>
               <p className="mt-0.5 text-xs text-ink-faint">
-                {stats.overdueLoans} active {stats.overdueLoans === 1 ? 'loan is' : 'loans are'}{' '}
+                 {shown(stats?.overdueLoans)} active {stats?.overdueLoans === 1 ? 'loan is' : 'loans are'}{' '}
                 past due.
               </p>
             </div>
@@ -109,7 +122,7 @@ export default function LibrarianDashboard() {
             </Link>
           </div>
 
-          {overdue.length ? (
+          {overdue?.length ? (
             <ul className="divide-y divide-cream-200">
               {overdue.map((item) => (
                 <li key={item.borrow_id} className="flex items-center gap-3 px-5 py-3.5">
@@ -122,25 +135,22 @@ export default function LibrarianDashboard() {
                     </p>
                     <p className="truncate text-xs text-ink-faint">
                       {item.student?.first_name} {item.student?.last_name} · due{' '}
-                      {formatDate(item.due_date, 'MMM d')}
+                       {formatManilaDate(item.due_date)}
                     </p>
                   </div>
                   <div className="shrink-0 text-right">
-                    <p className="text-xs font-semibold text-red-600">{item.lateDays} days late</p>
-                    <p className="text-[11px] text-ink-faint">
-                      {peso(item.lateDays * 5)} estimated
-                    </p>
+                     <p className="text-xs font-semibold text-red-600">{-(manilaDaysUntil(item.due_date) ?? 0)} days late</p>
                   </div>
                 </li>
               ))}
             </ul>
-          ) : (
+          ) : overdue ? (
             <EmptyState
               icon={CheckCircle2}
               title="Everything is on schedule"
               description="No active loan is past its due date."
             />
-          )}
+          ) : <p className="p-5 text-sm text-ink-muted">Overdue shelf unavailable. Retry the read.</p>}
         </section>
 
         <div className="space-y-3">
@@ -149,7 +159,7 @@ export default function LibrarianDashboard() {
               to: '/requests',
               icon: Inbox,
               title: 'Review borrow requests',
-              body: stats.pendingRequests
+              body: stats?.pendingRequests == null ? 'Requests unavailable.' : stats.pendingRequests
                 ? `${stats.pendingRequests} ${
                     stats.pendingRequests === 1 ? 'request is' : 'requests are'
                   } waiting for approval.`
@@ -159,19 +169,19 @@ export default function LibrarianDashboard() {
               to: '/books',
               icon: Library,
               title: 'Maintain the catalog',
-              body: `${stats.available} copies ready to lend.`,
+              body: `${shown(stats?.available)} copies ready to lend.`,
             },
             {
               to: '/students',
               icon: Users,
               title: 'Look up a student',
-              body: `${stats.students} registered borrowers.`,
+              body: `${shown(stats?.students)} active registered borrowers.`,
             },
             {
               to: '/fines',
               icon: ReceiptText,
               title: 'Collect or waive fines',
-              body: `${stats.unpaidFinesCount} open charges worth ${peso(stats.unpaidFinesTotal)}.`,
+              body: `${shown(stats?.unpaidFinesCount)} open charges worth ${money(stats?.unpaidFinesTotal)}.`,
             },
           ].map((item) => {
             const Icon = item.icon
@@ -190,12 +200,12 @@ export default function LibrarianDashboard() {
         </div>
       </div>
 
-      {stats.overdueLoans ? (
+       {stats?.overdueLoans ? (
         <div className="flex items-start gap-3 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
           <TriangleAlert size={18} className="mt-0.5 shrink-0 text-red-600" aria-hidden="true" />
           <p>
             {stats.overdueLoans} overdue {stats.overdueLoans === 1 ? 'loan is' : 'loans are'}{' '}
-            accruing {peso(5)} per day. Send a reminder or process the return from the borrow desk.
+             past due. Review recorded fines separately, or process the return from the borrow desk.
           </p>
         </div>
       ) : null}

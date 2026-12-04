@@ -89,7 +89,7 @@ export default function App() {
           <Route
             path="/student"
             element={
-              <ProtectedRoute roles={[ROLE.STUDENT]}>
+              <ProtectedRoute roles={[ROLE.STUDENT]} integrated>
                 <StudentDashboard />
               </ProtectedRoute>
             }
@@ -131,7 +131,7 @@ export default function App() {
           <Route
             path="/librarian"
             element={
-              <ProtectedRoute roles={[ROLE.LIBRARIAN]}>
+              <ProtectedRoute roles={[ROLE.LIBRARIAN]} integrated>
                 <LibrarianDashboard />
               </ProtectedRoute>
             }
@@ -164,7 +164,7 @@ export default function App() {
           <Route
             path="/super"
             element={
-              <ProtectedRoute roles={[ROLE.SUPER]}>
+              <ProtectedRoute roles={[ROLE.SUPER]} integrated>
                 <SuperDashboard />
               </ProtectedRoute>
             }

@@ -10,7 +10,7 @@ let vite
 before(async () => { vite = await createServer({ appType: 'custom', server: { middlewareMode: true, hmr: false } }) })
 after(async () => { await vite?.close() })
 
-test('only full-session Student and Staff Fine routes open without local records; dashboards remain gated', async () => {
+test('only full-session Student and Staff Fine routes open without local records; student dashboard is integrated', async () => {
   const prior = globalThis.localStorage
   try {
     globalThis.localStorage = { getItem() { throw new Error('Fine screen read browser records') } }
@@ -26,7 +26,7 @@ test('only full-session Student and Staff Fine routes open without local records
     assert.match(view('/fines', 'student'), /Fines and Payments/)
     assert.match(view('/fines', 'librarian'), /Issue a fine/)
     assert.doesNotMatch(view('/fines', 'librarian', 'restricted'), /Issue a fine/)
-    assert.match(view('/student', 'student'), /Domain integration pending/)
+    assert.match(view('/student', 'student'), /Your current loans/)
   } finally { globalThis.localStorage = prior }
 })
 

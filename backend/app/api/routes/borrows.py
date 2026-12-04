@@ -1,20 +1,23 @@
 """Role-scoped borrowing history backed by the existing PostgreSQL read routines."""
 
+from datetime import datetime
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from sqlalchemy import String, cast, func, or_, select
+from sqlalchemy import Date, String, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import Principal, require_roles, verify_origin
 from app.db.session import get_db
 from app.models.account import Account
 from app.models.book import Book
+from app.models.borrow import Borrow
 from app.models.librarian import Librarian
 from app.models.student import Student
 from app.schemas.borrow import (
     BorrowPage, BorrowRequestIn, DeskBorrowIn, EmptyBorrowIn, RejectBorrowIn,
-    StaffBorrowPage, StaffBorrowRead, StudentBorrowRead,
+    StaffBorrowPage, StaffBorrowRead, StaffOverdueSummary, StudentBorrowRead,
 )
 from app.services import borrows as borrowing
 from app.services.sessions import require_csrf
@@ -157,6 +160,31 @@ def list_borrows(
     filtered = _filtered(_borrow_query(borrows), borrows, q, status, staff=True,
                          student_id=student_id, book_id=book_id)
     return _page(db, filtered, borrows, limit, offset, staff=True)
+
+
+@router.get("/overdue-summary", response_model=StaffOverdueSummary)
+def staff_overdue_summary(
+    principal: Principal = Depends(staff_reader),
+    db: Session = Depends(get_db),
+) -> StaffOverdueSummary:
+    """Count all active overdue loans, including loans excluded from Fine estimates."""
+    today = datetime.now(ZoneInfo("Asia/Manila")).date()
+    due_local = cast(func.timezone("Asia/Manila", Borrow.due_date), Date)
+    criteria = (
+        Borrow.status == "active", Borrow.return_date.is_(None),
+        Borrow.due_date.is_not(None), due_local < today,
+    )
+    total = db.scalar(select(func.count()).select_from(Borrow).where(*criteria))
+    borrows = func.public.get_borrows().table_valued(*BORROW_COLUMNS).alias("borrows")
+    preview_due_local = cast(func.timezone("Asia/Manila", borrows.c.due_date), Date)
+    rows = db.execute(_borrow_query(borrows).where(
+        borrows.c.status == "active", borrows.c.return_date.is_(None),
+        borrows.c.due_date.is_not(None), preview_due_local < today,
+    ).order_by(borrows.c.due_date.asc(), borrows.c.borrow_id.asc()).limit(5)).mappings().all()
+    return StaffOverdueSummary(
+        total=total, as_of_date=today,
+        items=[_serialize(row, staff=True) for row in rows],
+    )
 
 
 @router.get("/{borrow_id}", response_model=StaffBorrowRead | StudentBorrowRead)

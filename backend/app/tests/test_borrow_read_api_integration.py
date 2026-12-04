@@ -141,6 +141,30 @@ def borrow_case(borrow_routines, staff_case):
 
 
 @pytest.mark.db_integration
+def test_overdue_summary_counts_active_loans_by_manila_day(borrow_case):
+    engine, email, password, secret, _, ids = borrow_case
+    from zoneinfo import ZoneInfo
+    today = datetime.now(ZoneInfo("Asia/Manila")).date()
+    # One loan is due yesterday locally, one today; only the former is overdue.
+    with Session(engine) as db:
+        db.get(Borrow, ids["borrows"][1]).due_date = datetime.combine(
+            today - timedelta(days=1), datetime.min.time(), ZoneInfo("Asia/Manila")
+        ).astimezone(timezone.utc)
+        db.get(Borrow, ids["borrows"][1]).borrow_date = datetime.now(timezone.utc) - timedelta(days=15)
+        db.commit()
+    with TestClient(app) as client:
+        full_login(client, email, password, secret)
+        summary = client.get("/borrows/overdue-summary")
+        assert summary.status_code == 200
+        payload = summary.json()
+        assert payload["as_of_date"] == today.isoformat()
+        assert payload["total"] >= 1
+        assert ids["borrows"][1] in [item["borrow_id"] for item in payload["items"]]
+        assert ids["borrows"][2] not in [item["borrow_id"] for item in payload["items"]]
+        assert len(payload["items"]) <= 5
+
+
+@pytest.mark.db_integration
 def test_staff_reads_five_statuses_historical_book_and_processor_and_filtered_pages(borrow_case):
     _, email, password, secret, batch, ids = borrow_case
     with TestClient(app) as client:
