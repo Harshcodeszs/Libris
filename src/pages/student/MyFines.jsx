@@ -10,7 +10,6 @@ import {
 } from 'lucide-react'
 import { listMyFines, listMyEstimates } from '../../lib/fineRequests'
 import { fineDate, pesoFine } from '../../lib/fineMoney'
-import { FINE_STATUS } from '../../lib/constants'
 import PageHeader from '../../components/ui/PageHeader'
 import Tabs from '../../components/ui/Tabs'
 import Badge from '../../components/ui/Badge'

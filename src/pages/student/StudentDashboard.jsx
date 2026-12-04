@@ -5,12 +5,10 @@ import {
   BookMarked,
   BookOpen,
   CalendarClock,
-  CheckCircle2,
   Clock,
   Inbox,
   Library,
   ReceiptText,
-  ShieldCheck,
   TriangleAlert,
 } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'

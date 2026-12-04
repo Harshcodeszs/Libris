@@ -217,7 +217,6 @@ export default function AppShell() {
             {logoutError && <p role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{logoutError}</p>}
             <p role="note" className="mb-5 rounded-xl border border-brass-200 bg-brass-50 px-4 py-3 text-sm text-brass-900">
               Sign-in, catalog, student records, librarian accounts, borrowing, fines and dashboards use the backend.
-              Other library screens remain paused until safely connected.
             </p>
             <Outlet />
           </div>

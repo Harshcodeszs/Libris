@@ -30,10 +30,10 @@ test('profile never invokes browser-only edit or local reset after backend sign-
   assert.match(source, /updateMyStudent/)
 })
 
-test('signed-in shell identifies integrated dashboards and keeps other domain screens gated', async () => {
+test('signed-in shell identifies integrated backend modules without a stale pause notice', async () => {
   const source = await readFile('src/components/layout/AppShell.jsx', 'utf8')
   assert.match(source, /borrowing, fines and dashboards use the backend/i)
-  assert.match(source, /Other library screens remain paused/i)
+  assert.doesNotMatch(source, /Other library screens remain paused/i)
   assert.doesNotMatch(source, /Library records are browser-local data/)
 })
 

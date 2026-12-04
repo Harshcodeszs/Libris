@@ -1,4 +1,3 @@
-import { useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import {
   ArrowRight,
@@ -15,9 +14,7 @@ import {
   Sparkles,
   Users,
 } from 'lucide-react'
-import { getOverviewStats } from '../lib/stats'
 import { BRAND } from '../lib/constants'
-import { peso } from '../lib/format'
 import Button from '../components/ui/Button'
 import Badge from '../components/ui/Badge'
 
@@ -76,8 +73,6 @@ const roles = [
 ]
 
 export default function Landing() {
-  const stats = useMemo(() => getOverviewStats(), [])
-
   return (
     <>
       <section className="relative overflow-hidden border-b border-cream-300 paper-grain">
@@ -119,25 +114,21 @@ export default function Landing() {
             <dl className="mt-10 grid max-w-lg grid-cols-3 gap-4 border-t border-cream-300 pt-6">
               <div>
                 <dt className="text-xs font-medium uppercase tracking-wider text-ink-faint">
-                  Titles
+                  Discover
                 </dt>
-                <dd className="mt-1 font-display text-2xl font-semibold text-ink">{stats.books}</dd>
+                <dd className="mt-1 font-display text-xl font-semibold text-ink">Books</dd>
               </div>
               <div>
                 <dt className="text-xs font-medium uppercase tracking-wider text-ink-faint">
-                  Students
+                  Borrow
                 </dt>
-                <dd className="mt-1 font-display text-2xl font-semibold text-ink">
-                  {stats.students}
-                </dd>
+                <dd className="mt-1 font-display text-xl font-semibold text-ink">At your pace</dd>
               </div>
               <div>
                 <dt className="text-xs font-medium uppercase tracking-wider text-ink-faint">
-                  On loan
+                  Stay informed
                 </dt>
-                <dd className="mt-1 font-display text-2xl font-semibold text-ink">
-                  {stats.activeLoans}
-                </dd>
+                <dd className="mt-1 font-display text-xl font-semibold text-ink">Due dates</dd>
               </div>
             </dl>
           </div>
@@ -155,7 +146,7 @@ export default function Landing() {
             <div className="card relative overflow-hidden p-5 shadow-lift">
               <div className="flex items-center justify-between">
                 <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-ink-faint">
-                  Your shelf
+                  Your shelf · illustrative example
                 </p>
                 <Badge tone="success">Gmail verified</Badge>
               </div>
@@ -175,8 +166,7 @@ export default function Landing() {
 
                   <div className="mt-4">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-medium text-ink-soft">Due in 6 days</span>
-                      <span className="text-ink-faint">Nov 10</span>
+                      <span className="font-medium text-ink-soft">Track your due date</span>
                     </div>
                     <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-cream-200">
                       <div className="h-full w-[62%] rounded-full bg-forest-600" />
@@ -199,7 +189,7 @@ export default function Landing() {
                 {[
                   ['Due today', '0'],
                   ['Overdue', '1'],
-                  ['Fines', peso(stats.unpaidFinesTotal)],
+                  ['Fines', '₱0'],
                 ].map(([label, value]) => (
                   <div key={label}>
                     <p className="text-[10px] uppercase tracking-wider text-ink-faint">{label}</p>
